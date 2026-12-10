@@ -161,7 +161,87 @@
    "k": 5,
    "t": 4,
    "estimated_host_bytes": 3798007808
+  },
+  {
+   "game": "Nester-8-compact",
+   "backend": "AD-sym+iter",
+   "order": null,
+   "seconds": 773.126,
+   "timeout_seconds": 3600,
+   "memory_gib": 6,
+   "outcome": "solved",
+   "rounds": 1,
+   "final_pair": [
+    5,
+    4
+   ],
+   "parameters": [
+    {
+     "H": 12,
+     "K": 5,
+     "t": 4
+    },
+    {
+     "H": 12,
+     "K": 5,
+     "t": 4
+    }
+   ],
+   "unresolved": 0,
+   "won": [
+    443070,
+    1057916
+   ],
+   "winner_sha256": [
+    "ba1df541a5494a18e50bf0c7bbb53ebb27e18f735fdae1661546bac6b338ffed",
+    "b3d9b278515b2e1c51e853fb0ce5c15f7c62c7405e93bf88124b12ac96dac01e"
+   ],
+   "native_verification": true,
+   "independent_winner_check": true,
+   "reference_shape": null,
+   "metrics": {
+    "trees": [
+     {
+      "nodes": 1625,
+      "leaves": 643,
+      "internal_nodes": 982,
+      "height": 12,
+      "width": 392,
+      "max_arity": 22,
+      "mean_internal_arity": 1.654,
+      "branching_nodes": 221,
+      "min_leaf_depth": 2,
+      "mean_leaf_depth": 6.633,
+      "strahler": 5
+     },
+     {
+      "nodes": 12,
+      "leaves": 1,
+      "internal_nodes": 11,
+      "height": 12,
+      "width": 1,
+      "max_arity": 1,
+      "mean_internal_arity": 1.0,
+      "branching_nodes": 0,
+      "min_leaf_depth": 12,
+      "mean_leaf_depth": 12.0,
+      "strahler": 1
+     }
+    ],
+    "shaves": []
+   },
+   "round_progress": [
+    1500986
+   ],
+   "native_cli_seconds": 771.109,
+   "report_bytes": 21860892,
+   "peak_rss_mib": 5053.8,
+   "dispatch": null,
+   "stage": "solution reduction and winner validation",
+   "k": 5,
+   "t": 4,
+   "estimated_host_bytes": 3798007808
   }
  ],
- "recorded_utc": "2026-12-10T06:37:56+00:00"
+ "recorded_utc": "2026-12-10T06:50:50+00:00"
 }
