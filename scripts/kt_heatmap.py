@@ -29,12 +29,13 @@ import gen_keiren as keiren
 
 ROOT = decomp.ROOT
 sys.path.insert(0, str(ROOT / 'jupyter-examples'))
-from family_benchmarks import pin_binary, pin_file, sha256
+from family_benchmarks import (DEFAULT_DEQUE, OINK_FLAGS, failure_outcome, oink_times, pin_binary,
+                               pin_file, reduce_oink, sha256)
 import family_pair_plan
 import gen_host_order
 import kt_maps
-from kt_maps import (BACKENDS, COUNTS, OINK, OPTIONAL, ORDERS, SKIP_CHAIN, apply_record, joint_pair,
-                     lexicographic_order, retryable_outcome)
+from kt_maps import (BACKENDS, COUNTS, OINK, OINK_BACKEND, OINK_TIMINGS, OPTIONAL, ORDERS, SKIP_CHAIN,
+                     apply_record, joint_pair, lexicographic_order, retryable_outcome)
 
 DATA = ROOT / 'jupyter-examples/data/kt-heatmap'
 CACHE = ROOT / '.cache/kt-heatmap'
@@ -47,12 +48,16 @@ DEVNULL = Path(os.devnull)
 RESERVE = 64 << 20
 ZIP_BYTES = 129237265
 DEFAULT_BUILD = ROOT / '.cache/cabp/native-new-kt-stats'
+DEFAULT_OINK = CACHE / 'oink/oink'
 
 
 def commands(backends=BACKENDS):
     specs = {b.name: b for b in decomp.BACKENDS}
     result = {}
     for name in (*backends, 'zielonka'):
+        if name == OINK_BACKEND:
+            result[name] = ['oink', *OINK_FLAGS, '--lace-deque', str(DEFAULT_DEQUE)]
+            continue
         order = ORDERS.get(name)
         base = name.replace('-' + order, '') if order else name
         b = specs['pm-strahler+iter' if name == 'pm-strahler-adaptive+iter' else base]
@@ -323,9 +328,51 @@ def run_native(command, game, stdout, stderr, seconds, check, file_limit, *, sol
                 detail=detail[:500], returncode=proc.code)
 
 
+def solve_oink(command, game, err, seconds, vertices, check, file_limit):
+    log_path, solution = err.with_suffix('.log'), err.with_suffix('.sol')
+    limit = file_limit // 3
+    try:
+        row = run_native([*command, '-i', game, '-o', solution], DEVNULL, log_path, err,
+                         seconds, check, limit, solver=False)
+        if row['seconds'] is None:
+            return row
+        log = keiren.read_stderr(log_path) + '\n' + keiren.read_stderr(err)
+        row.update(oink_times(log))
+        if solution.exists() and solution.stat().st_size >= limit:
+            row.update(outcome='scratch limit', detail='scratch file reached its size limit')
+        if row['outcome'] != 'complete':
+            if row['outcome'] not in ('timeout', 'scratch limit'):
+                outcome = failure_outcome(row['returncode'], log, oink=True)
+                if outcome in ('oink stack', 'memory'):
+                    row.update(outcome='out of memory', detail=log.strip()[-500:] or row['detail'])
+                elif outcome == 'output limit':
+                    row.update(outcome='scratch limit', detail='scratch file reached its size limit')
+                elif row['outcome'] == 'error' and (detail := log.strip()):
+                    detail = detail.rsplit('\n', 1)[-1].lstrip()
+                    row['detail'] = f"exit {row['returncode']}: {detail}"[:500]
+            return row
+        try:
+            with game.open(encoding='utf-8', errors='replace') as source:
+                # Oink ignores the optional start directive.
+                records = decomp.game_records(source, 1 << 16)
+                next(records, None)  # parity header
+                first = next(records, None)
+                start = int(first[0].strip()[5:-1]) if first and first['directive'] == 'start' else 0
+            result = reduce_oink(solution, log, {'vertices': vertices}, None, start=start)
+            row.update(start_winner=PLAYERS[result['start_winner']], won=result['won'])
+        except (FileNotFoundError, ValueError) as error:
+            row.update(outcome='stats error', detail=str(error)[:500])
+        return row
+    finally:
+        log_path.unlink(missing_ok=True)
+        solution.unlink(missing_ok=True)
+
+
 def solve(name, command, game, directory, seconds, vertices, check, file_limit, *, stdout=DEVNULL):
     err = directory / (name + '.err')
     try:
+        if name == OINK_BACKEND:
+            return solve_oink(command, game, err, seconds, vertices, check, file_limit)
         row = run_native(command, game, stdout, err, seconds, check, file_limit)
         if row['outcome'] in ('complete', 'partial') or (name.endswith('+iter') and err.exists()):
             try:
@@ -558,6 +605,8 @@ def measure_game(args, archive, member, game, part, work, knor, index, commands_
     def save(name, result):
         row = dict(game=game, backend=name, attempt=state['attempt'], pg_sha256=state['pg_sha256'],
                    final_pair=None, parameters=None, pairs_used=None, start_winner=None, won=None) | result
+        if name == OINK_BACKEND:
+            row = dict.fromkeys(OINK_TIMINGS) | row
         if game in runs[name]:
             row['retry'] = True
         record(stream, checkpoints, runs, row)
@@ -590,10 +639,13 @@ def preflight(commands_by_name, directory, args, check):
     try:
         for name, command in commands_by_name.items():
             result = solve(name, command, game, directory, args.seconds, 1, check, limit, stdout=stdout)
+            oink = name == OINK_BACKEND
             if (result['outcome'] != 'complete' or result['start_winner'] != 'even'
-                    or result['won'] != [1, 0] or stdout.stat().st_size):
-                detail = result.get('detail') or 'expected an Even win, counts [1, 0] and empty stdout'
-                raise ValueError(f'{name} --format=stats preflight failed on {game.name}: {detail}')
+                    or result['won'] != [1, 0] or (not oink and stdout.stat().st_size)):
+                expected = 'expected an Even win, counts [1, 0]'
+                detail = result.get('detail') or (expected if oink else expected + ' and empty stdout')
+                label = name if oink else name + ' --format=stats'
+                raise ValueError(f'{label} preflight failed on {game.name}: {detail}')
     finally:
         stdout.unlink(missing_ok=True)
 
@@ -603,15 +655,19 @@ def collect(args, stream, work, check):
     pins = work / 'tools'
     if pins.exists():
         shutil.rmtree(pins)
-    files = [args.build_dir / name for name in ('pg2adot', 'pg2pmdot')]
+    tools = {name: args.build_dir / name for name in ('pg2adot', 'pg2pmdot')}
+    use_oink = OINK_BACKEND in args.backends
+    if use_oink:
+        tools['oink'] = args.oink
+    files = list(tools.values())
     if args.set == 'syntcomp':
         files.append(args.knor)
     if sum(p.stat().st_size for p in files) > allowance(work, args.scratch_bytes):
         raise ScratchLimit('insufficient scratch space to stage the pinned binaries')
-    for binary in ('pg2adot', 'pg2pmdot'):
-        binaries[binary], stamps[binary] = pin_binary(args.build_dir / binary, pins, binary)
-    # Pin every command so a later invocation can add backends to this journal.
-    flags = commands(SUPPORTED_BACKENDS)
+    for binary, path in tools.items():
+        binaries[binary], stamps[binary] = pin_binary(path, pins, binary)
+    # Pin all local commands so a later invocation can add those backends to this journal.
+    flags = commands(b for b in SUPPORTED_BACKENDS if b != OINK_BACKEND or use_oink)
     commands_by_name = {name: [binaries[binary], *opts] for name, (binary, *opts) in flags.items()}
     preflight({b: cmd for b, cmd in commands_by_name.items() if b not in OPTIONAL or b in args.backends},
               pins, args, check)
@@ -685,6 +741,7 @@ def main():
     parser.add_argument('--jobs', type=int, choices=(1, 2), default=1)
     parser.add_argument('--output', type=Path, help='JSONL file (default jupyter-examples/data/kt-heatmap/SET.jsonl)')
     parser.add_argument('--build-dir', type=Path, default=DEFAULT_BUILD)
+    parser.add_argument('--oink', type=Path, default=DEFAULT_OINK, help='Oink executable for zielonka@oink')
     parser.add_argument('--knor', type=Path, default=ROOT / '.cache/cabp-generator/knor')
     parser.add_argument('--knor-sha256', help="accept another build of the manifest's knor source")
     parser.add_argument('--scratch-dir', type=Path, default=CACHE / 'scratch')

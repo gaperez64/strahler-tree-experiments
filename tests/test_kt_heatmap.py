@@ -462,6 +462,36 @@ def single_vertex_completion(name):
                 pairs_used=[[1, 0]] if name in maps.ITERATIVE else None)
 
 
+@pytest.mark.parametrize('outcome,winner,won,check', [
+    ('complete', 'even', [1, 0], 'reference'),
+    ('timeout', None, None, None),
+    ('complete', 'odd', [0, 1], 'contradiction'),
+])
+def test_oink_replay(tmp_path, outcome, winner, won, check):
+    name = kt.OINK_BACKEND
+    path = tmp_path / 'journal'
+    header = HEADER | dict(commands=kt.commands(['lifting', name]))
+    common = dict(game=GAME, attempt=1, pg_sha256='a' * 64)
+    ref = dict(outcome='timeout') if check == 'contradiction' else dict(start_winner='even')
+    timings = dict(oink_solve_seconds=0.1, oink_total_solve_seconds=0.2 if won else None)
+    with path.open('a+b') as stream:
+        state, runs = kt.resume(stream, header)
+        kt.record(stream, state, runs, dict(common, type='game', preparation='ready', vertices=1, reference=ref))
+        kt.record(stream, state, runs, dict(common, backend='lifting', **single_vertex_completion('lifting')))
+        kt.record(stream, state, runs, dict(common, backend=name, outcome=outcome, seconds=5,
+                                            final_pair=None, parameters=None, pairs_used=None,
+                                            start_winner=winner, won=won, **timings))
+    _, runs = maps.read_recording(path, 'keiren', strict=True)
+    row = runs[name][GAME]
+    assert row['outcome'] == outcome and row.get('winner_check') == check
+    assert row['start_winner'] == winner and row['won'] == won
+    assert {field: row[field] for field in timings} == timings
+    assert maps.summary(runs[name])[:4] == [1, int(won is not None), int(won is None), int(check == 'contradiction')]
+    assert not maps.histogram(runs[name], runs[name])
+    assert maps.visited_maxima(runs[name]) == (None, None)
+    assert bool(maps.histogram(runs['lifting'], runs['lifting'])) == (check != 'contradiction')
+
+
 def measure_local(tmp_path, cfg, pg):
     path = tmp_path / 'journal'
     work = tmp_path / 'scratch'
@@ -565,6 +595,38 @@ def test_retry_only_failed_solver_on_pinned_pg(tmp_path, monkeypatch, failed):
 def stamp(binary):
     binary.with_suffix('.provenance.json').write_text(json.dumps(dict(
         sha256=kt.sha256(binary), source_commit='a' * 40, patch_sha256='b' * 64)))
+
+
+@native
+@pytest.mark.skipif(not kt.DEFAULT_OINK.is_file(), reason='build Oink for the heat-map collector')
+def test_native_oink_round_trip(tmp_path, monkeypatch):
+    name = kt.OINK_BACKEND
+    assert name not in kt.commands()
+    cfg = args('lifting', name)
+    cfg.oink, cfg.build_dir, cfg.games, cfg.max_games = kt.DEFAULT_OINK, tmp_path, re.compile(''), 1
+    for binary in ('pg2adot', 'pg2pmdot'):
+        path = tmp_path / binary
+        path.symlink_to(BUILD / binary)
+        stamp(path)
+    monkeypatch.setattr(kt, 'keiren_index', lambda _: {GAME: {}})
+    monkeypatch.setattr(maps, 'release_games', lambda _: {GAME})
+    work = tmp_path / 'scratch'
+    work.mkdir()
+    journal = tmp_path / 'journal'
+    pg = (ROOT / 'tests/games/even_loop.pg').read_bytes()
+    with zipfile.ZipFile(tmp_path / 'inputs', 'w') as archive, journal.open('a+b') as stream:
+        archive.writestr(GAME + '.bz2', bz2.compress(pg))
+        member = archive.getinfo(GAME + '.bz2')
+        monkeypatch.setattr(kt, 'keiren_members', lambda *_: [(archive, member, GAME, 'part')])
+        kt.collect(cfg, stream, work, lambda: None)
+    header, runs = maps.read_recording(journal, 'keiren', strict=True, backends=cfg.backends)
+    assert header['commands'][name] == ['oink', '--zlk', '-w', '1', '--no', '-v', '--lace-deque', '1000000']
+    assert header['binaries']['oink'] == json.loads(cfg.oink.with_suffix('.provenance.json').read_text())
+    row = runs[name][GAME]
+    assert (row['outcome'], row['start_winner'], row['won'], row['winner_check']) == ('complete', 'even', [1, 0], 'reference')
+    assert row['pg_sha256'] == runs['lifting'][GAME]['pg_sha256'] == sha256(pg).hexdigest()
+    assert 0 <= row['oink_solve_seconds'] <= row['oink_total_solve_seconds'] <= row['seconds']
+    assert all(row[field] is None for field in ('final_pair', 'parameters', 'pairs_used'))
 
 
 @native

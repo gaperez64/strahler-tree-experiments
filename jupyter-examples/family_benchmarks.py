@@ -407,28 +407,41 @@ def oink_times(log):
                 oink_total_solve_seconds=float(total[1]) if total else None)
 
 
-def reduce_oink(path, log, game, reference, save_reference=None):
-    count = game['vertices']
-    size = (count + 7) // 8
-    won = [bytearray(size), bytearray(size)]
+def reduce_oink(path, log, game, reference, save_reference=None, *, start=None):
+    count = game.get('vertices')
     with path.open() as stream:
-        if stream.readline().strip() != f'paritysol {count};':
+        header = re.fullmatch(r'paritysol (0|[1-9][0-9]*);', stream.readline().strip())
+        if not header or (count is not None and header[1] != str(count)):
             raise ValueError('Oink did not return a complete solution')
+        if count is None:
+            count = int(header[1])
+            game = {**game, 'vertices': count}
+        if start is not None and not 0 <= start < count:
+            raise ValueError('Start vertex missing from Oink solution')
+        size = (count + 7) // 8
+        won = [bytearray(size), bytearray(size)]
+        start_winner = None
         # Oink writes the solution in original, increasing vertex ID order.
         for index, line in enumerate(stream):
             fields = line.rstrip().removesuffix(';').split()
             if len(fields) not in (2, 3) or int(fields[0]) != index or fields[1] not in ('0', '1'):
                 raise ValueError('Invalid Oink solution row')
-            add_vertices(won[int(fields[1])], (index,), count)
+            winner = int(fields[1])
+            add_vertices(won[winner], (index,), count)
+            if index == start:
+                start_winner = winner
     check_partition(won, bytes(size), count, load_winners(reference, game) if reference else None)
     if 'solution verified (' not in log:
         raise ValueError('Missing Oink strategy verification')
     if save_reference is not None:
         save_winners(save_reference, won, game)
-    return dict(outcome='solved', final_pair=None, unresolved=0,
-                won=[sum(byte.bit_count() for byte in side) for side in won],
-                winner_sha256=[winner_digest(bit_vertices(side)) for side in won],
-                native_verification=True, independent_winner_check=reference is not None)
+    result = dict(outcome='solved', final_pair=None, unresolved=0,
+                  won=[sum(byte.bit_count() for byte in side) for side in won],
+                  winner_sha256=[winner_digest(bit_vertices(side)) for side in won],
+                  native_verification=True, independent_winner_check=reference is not None)
+    if start is not None:
+        result['start_winner'] = start_winner
+    return result
 
 
 def solver_command(request, plain):

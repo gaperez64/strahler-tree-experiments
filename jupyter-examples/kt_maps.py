@@ -22,7 +22,9 @@ SKIP_CHAIN = {f'{backend}-{order}+iter': order for order in ('skip-chain', 'skip
 # Lexicographic order runs one pass per pair: k-major, t from 0 up to t_max.
 LEXICOGRAPHIC = ('pm-strahler-lexicographic', 'lifting-sym-lexicographic', 'lifting-sym-lexicographic+iter')
 EXTRA = ('lifting-adaptive', *LEXICOGRAPHIC)
-OPTIONAL = (*SKIP_CHAIN, *EXTRA)
+OINK_BACKEND = 'zielonka@oink'
+OINK_TIMINGS = ('oink_solve_seconds', 'oink_total_solve_seconds')
+OPTIONAL = (*SKIP_CHAIN, *EXTRA, OINK_BACKEND)
 ORDERS = SKIP_CHAIN | dict.fromkeys(LEXICOGRAPHIC, 'lexicographic')
 LABELS = {'lifting': 'AD', 'pm-strahler': 'PM', 'lifting-adaptive+iter': 'AD adaptive + iter',
           'pm-strahler-adaptive+iter': 'PM adaptive + iter',
@@ -30,7 +32,7 @@ LABELS = {'lifting': 'AD', 'pm-strahler': 'PM', 'lifting-adaptive+iter': 'AD ada
              for name, order in SKIP_CHAIN.items()},
           'lifting-adaptive': 'AD adaptive', 'pm-strahler-lexicographic': 'PM lexicographic',
           'lifting-sym-lexicographic': 'AD-sym lexicographic',
-          'lifting-sym-lexicographic+iter': 'AD-sym lexicographic + iter'}
+          'lifting-sym-lexicographic+iter': 'AD-sym lexicographic + iter', OINK_BACKEND: 'Zielonka (Oink)'}
 SETS = {'keiren': 'Keiren', 'syntcomp': 'SYNTCOMP 2026'}
 CHECKPOINT_METADATA = {'type', 'archive', 'member', 'vertices', 'edges', 'distinct_priorities',
                        'maximum_priority', 'compact_maximum', 'ehoa_sha256', 'conversion', 'preparation',
@@ -90,6 +92,8 @@ def check_completion(row, vertices, compact_maximum=None):
             and winner in ('even', 'odd') and won[int(winner == 'odd')] > 0
             and (vertices is None or sum(won) == vertices)):
         raise ValueError(f'Invalid winner counts for {row["game"]}, {name}')
+    if name == OINK_BACKEND:
+        return
     if not isinstance(parameters, dict) or set(parameters) != {'even', 'odd'}:
         raise ValueError(f'Missing player parameters for {row["game"]}, {name}')
     for side in parameters.values():
@@ -185,14 +189,19 @@ def apply_record(checkpoints, runs, row):
     measurement_fields = {'game', 'attempt', 'pg_sha256', 'backend', 'retry', 'outcome', 'seconds',
                           'detail', 'peak_rss_mib', 'returncode', 'final_pair', 'parameters',
                           'pairs_used', 'start_winner', 'won'}
+    oink = row['backend'] == OINK_BACKEND
+    if oink:
+        measurement_fields.update(OINK_TIMINGS)
     if extra := row.keys() - measurement_fields:
         raise ValueError(f'Unexpected backend fields for {game}: {sorted(extra)}')
     rows = runs[row['backend']]
-    if ((row['outcome'] == 'complete') != (row['final_pair'] is not None)
+    complete = row['outcome'] == 'complete'
+    if ((complete and not oink) != (row['final_pair'] is not None)
+            or (oink and any(row.get(f) is not None for f in ('parameters', 'pairs_used')))
             or (previous['preparation'] == 'ready' and previous.get('reference') is None)
-            or (row['final_pair'] and (not row['pg_sha256'] or previous['preparation'] != 'ready'))):
+            or (complete and (not row['pg_sha256'] or previous['preparation'] != 'ready'))):
         raise ValueError(f'Invalid measurement for {game}, {row["backend"]}')
-    if row['outcome'] == 'complete':
+    if complete:
         check_completion(row, previous.get('vertices'), previous.get('compact_maximum'))
     rows[game] = row | {key: value for key, value in previous.items() if key in CHECKPOINT_METADATA}
     if 'detail' in previous:
