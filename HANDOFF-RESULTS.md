@@ -77,6 +77,15 @@ MLSolver 1.2 and OCaml 4.00.1 were built locally from the archived tarballs, who
 | AD-sym | timeout | memory preflight (estimated host 3.80 GB > 2 GiB), not run |
 | AD-sym+iter | timeout | memory preflight (estimated host 3.80 GB > 2 GiB), not run |
 
+**Follow-up at (5,4) with 6 GiB** (owner request after the 2 GiB run), in `jupyter-examples/nester/fixed-ad-sym-compact-n8-5-4-6gib-3600s.json`, which carries a `note` field about the cap:
+
+| Backend | (5,4) | Peak RSS |
+| --- | --- | --- |
+| AD-sym | solved in 774 s | 5.05 GiB |
+| AD-sym+iter | solved in 773 s, 1 round | 5.05 GiB |
+
+Both match the Zielonka reference (Even 443,070, Odd 1,057,916; same bitset digest `7610341637…`).
+
 Compact Nester-7 was run by a driver that was never committed (`.cache/nester-compact-serial/driver.py`). `scripts/nester_compact_fixed.py` replaces it: it derives the manifest entry from the fixture (it reproduces compact Nester-7's sizes and caps exactly), then runs the Zielonka reference and each fixed pair through `family_benchmarks.measure()`, which applies the same worker, native verification and winner cross-check.
 
 ## Branch contents
