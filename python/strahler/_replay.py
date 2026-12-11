@@ -28,21 +28,33 @@ class _FrontierReplay:
         self.stalled_chain = False
         self.k = self.t = self.t_full = self.residual_size = 0
 
-    def visit(self, k, t, *, skipped=False, productive=False):
+    def pending_probe(self, observed=None):
         frontier = self.frontier
-        if (frontier.order == 'skip-chain-scc' and frontier.previous == (1, 0)
-                and not frontier.repeat and frontier.decision is None):
-            candidate = None
-            if self.legacy_scc_rank is not None:
-                candidate = frontier.probe_candidate(self.legacy_scc_rank)
-            elif frontier.pruning:
-                raise ValueError('Invalid round history: missing SCC decision or legacy scc-rank report')
-            elif any([k, t] == frontier.probe_candidate(r) for r in range(2, 8)):
-                # Plain raw traces without stats only record the lifted probe.
-                candidate = [k, t]
-            if candidate and candidate != [1, 0] and frontier.fits(*candidate):
-                frontier.insert_probe(candidate)
-        frontier.visit(k, t, skipped=skipped, productive=productive)
+        if frontier.previous != (1, 0) or frontier.repeat:
+            return None
+        if frontier.decision is not None:
+            return frontier.decision['scc_probe_selected']
+        if frontier.order != 'skip-chain-scc':
+            return None
+        if self.legacy_scc_rank is not None:
+            candidate = frontier.probe_candidate(self.legacy_scc_rank)
+        elif frontier.pruning:
+            raise ValueError('Invalid round history: missing SCC decision or legacy scc-rank report')
+        elif observed is not None and any(observed == frontier.probe_candidate(r) for r in range(2, 8)):
+            # Plain raw traces without stats only record the lifted probe.
+            candidate = observed
+        else:
+            return None
+        if candidate and candidate != [1, 0] and frontier.fits(*candidate):
+            return candidate
+        return None
+
+    def visit(self, k, t, *, skipped=False, productive=False):
+        if self.frontier.decision is None:
+            candidate = self.pending_probe([k, t])
+            if candidate is not None:
+                self.frontier.insert_probe(candidate)
+        self.frontier.visit(k, t, skipped=skipped, productive=productive)
 
     def phase(self, event, levels):
         phase = event['phase']
@@ -78,6 +90,8 @@ class _FrontierReplay:
         elif phase == 'scc_probe':
             assert self.frontier.previous == (1, 0) and not self.frontier.repeat and self.frontier.decision is None
             self.frontier.check_decision(event['probe'])
+            if self.legacy_scc_rank is not None:
+                assert event['probe']['scc_raw_rank'] == self.legacy_scc_rank, 'SCC decision disagrees with companion rank'
         elif phase == 'frontier_skipped':
             assert self.frontier.pruning and self.frontier.contains(*event['round_pair']), event
             self.visit(*event['round_pair'], skipped=True)
@@ -218,10 +232,12 @@ class Replay:
             for depth in range(len(path) + 1):
                 self.levels[player][path[:depth]] = event['h'] + 2 * (len(path) - depth)
         elif kind == 'result':
-            if self.scc_probe and self.frontier.stalled_chain and (
-                    self.frontier.frontier.order.endswith('-attractor') or 'certified_empty_passes' in event or
-                    (self.frontier.frontier.pruning and self.legacy_scc_rank is None)):
-                assert self.frontier.frontier.decision is not None, 'missing SCC decision'
+            if self.scc_probe and self.frontier.stalled_chain:
+                frontier = self.frontier.frontier
+                if (frontier.order.endswith('-attractor') or 'certified_empty_passes' in event or
+                        (frontier.pruning and self.legacy_scc_rank is None)):
+                    assert frontier.decision is not None, 'missing SCC decision'
+                assert self.frontier.pending_probe() is None, 'missing SCC probe visit before result'
             if 'certified_empty_passes' in event:
                 assert self.frontier is not None, event
                 for field, expected in (('certified_empty_passes', self.frontier.certified),

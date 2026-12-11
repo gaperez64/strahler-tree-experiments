@@ -192,14 +192,19 @@ def test_saturated_probe_skips_and_completes(tmp_path):
     assert replay.frontier_skips == [(3, 1)]
 
 
-def test_legacy_trace_with_certified_probe_skip():
+@pytest.fixture
+def stage2_trace():
     # 43edfc9, frontier_failed_probe.pg, raw SCC with --failed-frontier --tree-k=1.
     golden = ROOT / 'tests/golden'
     stats = (golden / 'raw-scc-frontier-stage2.stats').read_text()
     rank = int(re.search(r'^scc-rank: r=(\d+) ', stats, re.MULTILINE)[1])
-    replay = Replay(legacy_scc_rank=rank)
     with gzip.open(golden / 'raw-scc-frontier-stage2.jsonl.gz') as stream:
-        events = list(map(json.loads, stream))
+        return rank, list(map(json.loads, stream))
+
+
+def test_legacy_trace_with_certified_probe_skip(stage2_trace):
+    rank, events = stage2_trace
+    replay = Replay(legacy_scc_rank=rank)
     for event in events:
         replay.apply(event)
     assert replay.frontier_skips == [(1, 2)]
@@ -213,6 +218,37 @@ def test_legacy_trace_with_certified_probe_skip():
     with pytest.raises(AssertionError, match='legacy scc-rank'):
         for event in events:
             missing_rank.apply(event)
+
+
+def test_legacy_trace_requires_terminal_probe_visit(stage2_trace):
+    rank, events = stage2_trace
+    *prefix, skip, result = events
+    assert skip['phase'] == 'frontier_skipped' and skip['round_pair'] == [1, 2]
+    replay = Replay(legacy_scc_rank=rank)
+    for event in prefix:
+        replay.apply(event)
+    with pytest.raises(AssertionError, match='missing SCC probe visit'):
+        replay.apply(dict(result, step=skip['step']))
+
+
+def test_probe_decision_must_agree_with_companion_rank(stage2_trace):
+    rank, events = stage2_trace
+    *prefix, skip, result = events
+    probe = dict(scc_raw_rank=4, scc_attractor_rank=3, scc_raw_truncated=False,
+                 scc_attractor_truncated=False, scc_prepass_seconds=0,
+                 scc_probe_candidate=[1, 3], scc_probe_selected=[1, 3],
+                 scc_probe_rejection_reason=None, scc_probe_salvage_credit=None)
+    decision = dict(event='phase', phase='scc_probe', step=skip['step'], player=0,
+                    path=[], value=0, vertices=[], probe=probe)
+    edited = [*prefix, decision, dict(skip, step=skip['step'] + 1, round_pair=[1, 3]),
+              dict(result, step=result['step'] + 1)]
+    matching = Replay(legacy_scc_rank=4)
+    for event in edited:
+        matching.apply(event)
+    replay = Replay(legacy_scc_rank=rank)
+    with pytest.raises(AssertionError, match='companion rank'):
+        for event in edited:
+            replay.apply(event)
 
 
 @pytest.mark.parametrize('options', [[], ['--algorithm=lifting-sym', '--search=table'],

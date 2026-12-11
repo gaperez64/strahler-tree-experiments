@@ -67,6 +67,11 @@ Stats list each skipped pair after the number of completed pair attempts.
 JSON carries the same positions in `frontier_skips`. A trace emits
 `frontier_skipped` in place of all lifting and shaving events for that pair.
 
+**Validator limits.** Replay checks whether a recorded history follows the
+solver rules. Establishing that the solver produced that history requires
+separate evidence. Raw SCC traces that omit the probe decision carry no rank,
+so replay needs the companion stats to check which probe the rank implies.
+
 ## Why Lemma A applies to Strahler PM
 
 Fix the player and the active subgame of one pass. A finite measure is a
