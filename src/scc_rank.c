@@ -5,7 +5,10 @@
 typedef struct {
   size_t priority;
   size_t parent;
-  size_t edge;
+  union {
+    size_t edge;      /* Next edge during forward DFS. */
+    size_t remaining; /* Internal outgoing edges still outside the attractor. */
+  };
 } Vertex;
 
 typedef struct {
@@ -13,6 +16,14 @@ typedef struct {
   int max_child;
   int rank;
 } Component;
+
+typedef struct {
+  Vertex *vertices;
+  unsigned char *state;
+  size_t *stack;
+  size_t *order;
+  Component *components;
+} Workspace;
 
 enum { INACTIVE, ACTIVE, FINISHED };
 
@@ -55,7 +66,6 @@ static void compress(PGGame const *game, PGSet const *domain, Vertex *vertices,
       group++;
     }
     vertices[v].priority = group;
-    vertices[v].parent = SIZE_MAX;
   }
 }
 
@@ -89,21 +99,58 @@ static size_t finish_order(PGGame const *game, unsigned char *state,
   return count;
 }
 
-/* The reverse pass collects a whole SCC in members. After deleting its top
- * group, surviving vertices remember this component for the next cut. */
-static void cut_component(PGGame const *game, size_t root, unsigned char *state,
-                          Vertex *vertices, size_t *members,
-                          Component *components, size_t *component_count,
-                          bool frontier) {
+/* All members have parent id. The raw cut already marked the targets
+ * inactive. Compact them into the front of members to start the queue. */
+static void peel_attractor(PGGame const *game, Workspace *work, size_t count,
+                           size_t id, PGPlayer player) {
+  size_t *queue = work->stack;
+  size_t tail = 0;
+  for (size_t i = 0; i < count; ++i) {
+    size_t const v = queue[i];
+    if (work->state[v] == INACTIVE) {
+      queue[tail++] = v;
+    } else if (game->vertices[v].owner != player) {
+      /* Ignore exits from this SCC. Count duplicate internal edges once per
+       * occurrence, matching the predecessor lists below. */
+      size_t remaining = 0;
+      for (size_t e = game->succ_offsets[v]; e < game->succ_offsets[v + 1];
+           ++e) {
+        remaining += work->vertices[game->successors[e]].parent == id;
+      }
+      work->vertices[v].remaining = remaining;
+    }
+  }
+  for (size_t head = 0; head < tail; ++head) {
+    size_t const v = queue[head];
+    for (size_t e = game->pred_offsets[v]; e < game->pred_offsets[v + 1]; ++e) {
+      size_t const from = game->predecessors[e];
+      if (work->state[from] == ACTIVE && work->vertices[from].parent == id &&
+          (game->vertices[from].owner == player ||
+           --work->vertices[from].remaining == 0)) {
+        work->state[from] = INACTIVE;
+        queue[tail++] = from;
+      }
+    }
+  }
+}
+
+/* The reverse pass collects a whole SCC in members. Surviving vertices
+ * remember this component for the next cut. */
+static void cut_component(PGGame const *game, size_t root, Workspace *work,
+                          size_t *component_count, bool frontier,
+                          bool attractor) {
+  unsigned char *state = work->state;
+  Vertex *vertices = work->vertices;
+  size_t *members = work->stack;
   size_t count = 1;
   members[0] = root;
   state[root] = INACTIVE;
-  size_t highest = 0;
+  size_t top = root;
   bool self_loop = false;
   for (size_t i = 0; i < count; ++i) {
     size_t const v = members[i];
-    if (vertices[v].priority > highest) {
-      highest = vertices[v].priority;
+    if (vertices[v].priority > vertices[top].priority) {
+      top = v;
     }
     for (size_t edge = game->pred_offsets[v]; edge < game->pred_offsets[v + 1];
          ++edge) {
@@ -119,64 +166,60 @@ static void cut_component(PGGame const *game, size_t root, unsigned char *state,
     return;
   }
   size_t const id = (*component_count)++;
-  components[id] = (Component){.parent = vertices[root].parent, .rank = 1};
+  work->components[id] =
+      (Component){.parent = vertices[root].parent, .rank = 1};
   if (frontier) {
     return;
   }
   for (size_t i = 0; i < count; ++i) {
     size_t const v = members[i];
-    if (vertices[v].priority < highest) {
+    vertices[v].parent = id;
+    if (vertices[v].priority < vertices[top].priority) {
       state[v] = ACTIVE;
-      vertices[v].parent = id;
     }
+  }
+  if (attractor) {
+    /* Group zero may be odd. Only the original priority gives the player. */
+    peel_attractor(game, work, count, id, game->vertices[top].priority % 2);
   }
 }
 
-int pg_scc_rank(PGGame const *game, PGSet const *domain) {
-  size_t const n = game->vertex_count;
-  if (pg_set_empty(domain)) {
-    return 0;
-  }
-  Vertex *vertices = calloc(n, sizeof(*vertices));
-  unsigned char *state = calloc(n, sizeof(*state));
-  size_t *stack = calloc(n, sizeof(*stack));
-  size_t *order = calloc(n, sizeof(*order));
-  /* Each component accounts for a distinct vertex in its highest group. */
-  Component *components = calloc(n, sizeof(*components));
-  int rank = -1;
-  if (!vertices || !state || !stack || !order || !components) {
-    goto cleanup;
-  }
-  compress(game, domain, vertices, order, stack);
-  for (size_t v = pg_set_next(domain, 0); v != SIZE_MAX;
-       v = pg_set_next(domain, v + 1)) {
-    state[v] = ACTIVE;
+static int rank_cuts(PGGame const *game, PGSet const *domain, Workspace *work,
+                     bool attractor, bool *truncated) {
+  for (size_t v = 0; v < game->vertex_count; ++v) {
+    work->state[v] = pg_set_contains(domain, v) ? ACTIVE : INACTIVE;
+    work->vertices[v].parent = SIZE_MAX;
   }
   size_t count = 0;
   /* Deletions can split an SCC but never merge two parents. One SCC pass
    * finds the children of all parents at this depth. */
   for (unsigned cut = 0; cut <= SCC_CUT_BUDGET; ++cut) {
-    size_t finished = finish_order(game, state, vertices, stack, order);
+    size_t finished = finish_order(game, work->state, work->vertices,
+                                   work->stack, work->order);
     if (!finished) {
       break;
     }
+    size_t const before = count;
     while (finished) {
-      size_t const root = order[--finished];
-      if (state[root] == FINISHED) {
-        cut_component(game, root, state, vertices, stack, components, &count,
-                      cut == SCC_CUT_BUDGET);
+      size_t const root = work->order[--finished];
+      if (work->state[root] == FINISHED) {
+        cut_component(game, root, work, &count, cut == SCC_CUT_BUDGET,
+                      attractor);
       }
     }
+    if (cut == SCC_CUT_BUDGET) {
+      *truncated = count != before;
+    }
   }
-  rank = 0;
+  int rank = 0;
   while (count) {
-    Component const child = components[--count];
+    Component const child = work->components[--count];
     if (child.parent == SIZE_MAX) {
       if (child.rank > rank) {
         rank = child.rank;
       }
     } else {
-      Component *parent = &components[child.parent];
+      Component *parent = &work->components[child.parent];
       if (child.rank > parent->max_child) {
         parent->max_child = child.rank;
         parent->rank = child.rank;
@@ -185,11 +228,39 @@ int pg_scc_rank(PGGame const *game, PGSet const *domain) {
       }
     }
   }
-cleanup:
-  free(components);
-  free(order);
-  free(stack);
-  free(state);
-  free(vertices);
   return rank;
+}
+
+SCCRankEstimate pg_scc_rank_estimate(PGGame const *game, PGSet const *domain) {
+  if (pg_set_empty(domain)) {
+    return (SCCRankEstimate){0};
+  }
+  size_t const n = game->vertex_count;
+  Workspace work = {
+      .vertices = calloc(n, sizeof(*work.vertices)),
+      .state = calloc(n, sizeof(*work.state)),
+      .stack = calloc(n, sizeof(*work.stack)),
+      .order = calloc(n, sizeof(*work.order)),
+      /* Each component accounts for a distinct vertex in its highest group. */
+      .components = calloc(n, sizeof(*work.components)),
+  };
+  SCCRankEstimate estimate = {.raw_rank = -1, .attractor_rank = -1};
+  if (work.vertices && work.state && work.stack && work.order &&
+      work.components) {
+    compress(game, domain, work.vertices, work.order, work.stack);
+    estimate.raw_rank =
+        rank_cuts(game, domain, &work, false, &estimate.raw_truncated);
+    estimate.attractor_rank =
+        rank_cuts(game, domain, &work, true, &estimate.attractor_truncated);
+  }
+  free(work.components);
+  free(work.order);
+  free(work.stack);
+  free(work.state);
+  free(work.vertices);
+  return estimate;
+}
+
+int pg_scc_rank(PGGame const *game, PGSet const *domain) {
+  return pg_scc_rank_estimate(game, domain).raw_rank;
 }

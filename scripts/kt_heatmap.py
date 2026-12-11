@@ -242,12 +242,17 @@ def stats_summary(name, path, outcome, vertices, command=()):
                     skip_count = int(values['frontier_skipped_pairs'])
                 continue
             if label == 'scc-rank':
-                match = re.fullmatch(r'r=(\d+) probe=(?:none|\((\d+),(\d+)\))\n', body)
+                match = re.fullmatch(r'r=(\d+) probe=(?:none|\((\d+),(\d+)\))'
+                                     r'(?: attractor_rank=(\d+) raw_truncated=([01]) attractor_truncated=([01]))?\n', body)
                 if not scc or rank is not None or not match or not 1 <= int(match[1]) <= 7:
                     raise ValueError('Invalid SCC rank report')
                 rank = int(match[1])
                 if match[2] is not None:
                     probe_fields['scc_probe'] = [int(match[2]), int(match[3])]
+                if match[4] is not None:
+                    probe_fields.update(scc_raw_rank=rank, scc_attractor_rank=int(match[4]),
+                                        scc_raw_truncated=match[5] == '1', scc_attractor_truncated=match[6] == '1')
+                    kt_maps.check_scc_estimate(probe_fields)
                 continue
             if (scc or frontier) and label == 'lifting' and 'height=' in body:
                 values = dict(re.findall(r'(\w+)=(\w+)', body))

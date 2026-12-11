@@ -43,6 +43,7 @@ SETS = {'keiren': 'Keiren', 'syntcomp': 'SYNTCOMP 2026'}
 CHECKPOINT_METADATA = {'type', 'archive', 'member', 'vertices', 'edges', 'distinct_priorities',
                        'maximum_priority', 'compact_maximum', 'ehoa_sha256', 'conversion', 'preparation',
                        'metadata_error', 'published_start', 'reference', 'replaces_backends'}
+SCC_ESTIMATE_FIELDS = {'scc_raw_rank', 'scc_attractor_rank', 'scc_raw_truncated', 'scc_attractor_truncated'}
 
 
 COUNTS = {'keiren': 1037, 'syntcomp': 484}
@@ -84,6 +85,17 @@ def joint_pair(parameters, key):
 
 def lexicographic_order(k, t, t_max):
     return [(a, b) for a in range(1, k + 1) for b in range((t if a == k else t_max) + 1)]
+
+
+def check_scc_estimate(row):
+    """Older journals recorded only the probe. New reports describe both six-cut traversals."""
+    if SCC_ESTIMATE_FIELDS.isdisjoint(row):
+        return
+    for mode in ('raw', 'attractor'):
+        rank, truncated = row.get(f'scc_{mode}_rank'), row.get(f'scc_{mode}_truncated')
+        if (type(rank) is not int or not 1 <= rank <= 7 or type(truncated) is not bool
+                or (rank == 7 and not truncated)):
+            raise ValueError('Invalid SCC rank report')
 
 
 def valid_scc_probe(probe, ranks, height, t_max, k_cap, leaf_limit):
@@ -156,8 +168,10 @@ def check_table_history(row, height, t_max, command=(), *, odd_height=None):
                          else (sys.maxsize, None))
     if history is None and not finished:
         history = []
+    check_scc_estimate(row)
     if leaf_limit == 0:
-        if history != [] or row.get('frontier_skips') or row.get('scc_probe') is not None or row.get('outcome') == 'complete':
+        if (history != [] or row.get('frontier_skips') or row.get('scc_probe') is not None
+                or 'scc_raw_rank' in row or row.get('outcome') == 'complete'):
             raise ValueError(error)
         return
     if not isinstance(history, list) or (finished and not history):
@@ -167,10 +181,12 @@ def check_table_history(row, height, t_max, command=(), *, odd_height=None):
         raise ValueError(error)
     history = scheduled_pairs(row, list(map(tuple, history)), command, height, odd_height, t_max)
     probe = row.get('scc_probe')
-    if history and SKIP_CHAIN[row['backend']] == 'skip-chain-scc' and 'scc_probe' not in row:
+    if ((history or 'scc_raw_rank' in row) and SKIP_CHAIN[row['backend']] == 'skip-chain-scc'
+            and 'scc_probe' not in row):
         raise ValueError(f'{error}: missing SCC probe report')
     if probe is not None:
-        if not valid_scc_probe(probe, range(2, 8), height, t_max, k_cap, leaf_limit):
+        ranks = (row['scc_raw_rank'],) if 'scc_raw_rank' in row else range(2, 8)
+        if not valid_scc_probe(probe, ranks, height, t_max, k_cap, leaf_limit):
             raise ValueError(f'{error}: invalid SCC probe for the host bounds')
         probe = tuple(probe)
         if (finished or len(history) > 1) and history[1:2] != [probe]:
@@ -349,6 +365,7 @@ def apply_record(checkpoints, runs, row, command=()):
         measurement_fields.update(('frontier_skips', 'frontier_attempts'))
     if scc:
         measurement_fields.add('scc_probe')
+        measurement_fields.update(SCC_ESTIMATE_FIELDS)
     if (scc or row['backend'] in FRONTIER or '--failed-frontier' in command) and row['outcome'] != 'complete':
         measurement_fields.add('schedule_bounds')
     if extra := row.keys() - measurement_fields:

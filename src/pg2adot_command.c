@@ -243,11 +243,19 @@ static void write_lifting_stats(CLIIO *io, ADLiftSolveStats const *stats,
                                 ADResult const *result, char const *search) {
   char const *name = options->symmetric ? "lifting-sym" : "lifting";
   SCCProbe const *probe = &stats->probe;
-  if (probe->k) {
-    fprintf(io->err, "scc-rank: r=%zu probe=(%zu,%zu)\n", probe->rank, probe->k,
-            probe->t);
-  } else if (probe->rank) {
-    fprintf(io->err, "scc-rank: r=%zu probe=none\n", probe->rank);
+  SCCRankEstimate const *estimate = &probe->estimate;
+  /* A stalled nonempty total subgame always contains a cycle. */
+  if (estimate->raw_rank > 0) {
+    fprintf(io->err, "scc-rank: r=%d probe=", estimate->raw_rank);
+    if (probe->k) {
+      fprintf(io->err, "(%zu,%zu)", probe->k, probe->t);
+    } else {
+      fputs("none", io->err);
+    }
+    fprintf(io->err,
+            " attractor_rank=%d raw_truncated=%d attractor_truncated=%d\n",
+            estimate->attractor_rank, estimate->raw_truncated,
+            estimate->attractor_truncated);
   }
   fprintf(io->err, "%s: vertices=%zu t_full=%zu result=%s", name,
           stats->vertices, stats->t_full, result_kind(result));

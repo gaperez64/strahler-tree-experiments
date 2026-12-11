@@ -175,6 +175,8 @@ def test_skip_chain_stats_round_trip(tmp_path, name):
     if order == 'skip-chain-scc':
         expected = [(1, 0), (3, 2)]
         assert row['scc_probe'] == [3, 2]
+        assert row['scc_raw_rank'] == row['scc_attractor_rank'] == 3
+        assert row['scc_raw_truncated'] is False and row['scc_attractor_truncated'] is False
     elif order == 'skip-chain-tab':
         expected = [(1, 0), (4, 1), (4, 2), (4, 3)] if pm else [(1, 0), (3, 1), (3, 2)]
     else:
@@ -288,6 +290,30 @@ def test_scc_timeout_stats_keep_the_report_and_prefix(tmp_path):
                    'scc-rank: r=3 probe=(3,2)\nscc-rank: r=1 probe=none\n'):
         path.write_text(report + rounds)
         with pytest.raises(ValueError, match='SCC'):
+            kt.stats_summary(name, path, 'timeout', 17)
+
+
+def test_scc_estimate_stats_and_journal(tmp_path):
+    name = 'lifting-skip-chain-scc+iter'
+    path = tmp_path / 'stats'
+    prefix = 'scc-rank: r=3 probe=(3,2)'
+    suffix = ' attractor_rank=1 raw_truncated=1 attractor_truncated=0'
+    path.write_text(prefix + suffix + '\n')
+    fields = kt.stats_summary(name, path, 'timeout', 17)
+    assert fields == dict(scc_probe=[3, 2], scc_raw_rank=3, scc_attractor_rank=1,
+                          scc_raw_truncated=True, scc_attractor_truncated=False)
+    row = dict(fields, game=GAME, backend=name, outcome='timeout')
+    maps.check_measurement(row, 17, 4)
+    # Only the raw rank can justify the recorded probe, even if the other rank fits it.
+    with pytest.raises(ValueError, match='SCC probe'):
+        maps.check_measurement(dict(row, scc_raw_rank=1, scc_attractor_rank=3), 17, 4)
+    for changed in (dict(scc_attractor_rank=0), dict(scc_raw_rank=True), dict(scc_raw_truncated=1),
+                    dict(scc_attractor_rank=7), dict(scc_attractor_truncated=None)):
+        with pytest.raises(ValueError, match='SCC rank'):
+            maps.check_measurement(row | changed, 17, 4)
+    for bad_suffix in (' attractor_rank=1', suffix.replace('=0', '=2'), suffix.replace('rank=1', 'rank=8')):
+        path.write_text(prefix + bad_suffix + '\n')
+        with pytest.raises(ValueError, match='SCC rank'):
             kt.stats_summary(name, path, 'timeout', 17)
 
 

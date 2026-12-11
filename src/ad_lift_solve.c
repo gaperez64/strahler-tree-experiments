@@ -887,12 +887,12 @@ solve_once(PGGame const *game, PGSet const *domain, PGSet const *host_domain,
 /* Insert a single attempt without consuming the next table or heap entry. */
 [[nodiscard]] static bool
 parameter_scc_probe(ADSearch *search, PGGame const *game, PGSet const *domain) {
-  int const rank = pg_scc_rank(game, domain);
+  search->probe.estimate = pg_scc_rank_estimate(game, domain);
+  int const rank = search->probe.estimate.raw_rank;
   if (rank < 0) {
     return false;
   }
   ParameterQueue *queue = &search->queue;
-  search->probe.rank = (size_t)rank;
   if (rank >= 2) {
     size_t const k = smaller((size_t)rank, queue->k_max);
     size_t const t = smaller((size_t)(rank - 1), queue->t_max);

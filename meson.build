@@ -312,8 +312,8 @@ test_pg_attractor_exe = executable(
 test('test_pg_attractor', test_pg_attractor_exe)
 
 test_scc_rank_exe = executable('test_scc_rank', 'tests/test_scc_rank.c',
-  dependencies : pg_attractor_dep)
-test('test_scc_rank', test_scc_rank_exe)
+  dependencies : [ad_lift_dep, zielonka_dep], c_args : ['-UNDEBUG'])
+test('test_scc_rank', test_scc_rank_exe, workdir : meson.project_source_root())
 
 test_pg_preprocess_exe = executable(
   'test_pg_preprocess',

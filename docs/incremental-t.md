@@ -204,6 +204,8 @@ cyclic children has rank one. Otherwise it takes the largest child rank,
 adding one if two or more children share that maximum. The probe uses the
 largest rank among the original cyclic SCCs of the residual. Each level takes
 two iterative graph traversals, for total time `O(B(N+m))` and space `O(N)`.
+The prepass also reports an ownership-aware rank and whether either traversal
+reached a cyclic component at the cut limit. [SCC rank estimates](scc-rank.md).
 
 ## Reproduction and evidence
 
