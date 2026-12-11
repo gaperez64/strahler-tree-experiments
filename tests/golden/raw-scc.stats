@@ -1,0 +1,11 @@
+Skip-chain-scc search: complete at (K,t)=(2,1)
+scc-rank: r=2 probe=(2,1)
+lifting: vertices=10 t_full=3 result=complete height=3
+iter-shave: rounds=3
+iter-shave: round=1 k=1 t=0 shaved=0 even=0 odd=0
+iter-shave: round=2 k=2 t=1 shaved=5 even=5 odd=0
+iter-shave: round=3 k=2 t=1 shaved=5 even=5 odd=0
+lifting: search=skip-chain-scc budget_exhausted=no
+lifting even: root_level=4 H=3 k_full=3 host=strahler K=2 t=1 host_nodes=17 host_leaves=9 positions=51 rounds=25 lifts=52 top=0 total_lifts=265 region=5 tree_nodes=4 tree_leaves=2 tree_height=3 strahler=2
+lifting odd: root_level=3 H=2 k_full=2 host=strahler K=2 t=1 host_nodes=4 host_leaves=3 positions=12 rounds=0 lifts=0 top=5 total_lifts=52 region=0 tree_nodes=0 tree_leaves=0 tree_height=0 strahler=0
+start: vertex=0 winner=even

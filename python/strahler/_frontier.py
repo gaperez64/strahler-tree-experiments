@@ -51,8 +51,9 @@ def _host_fits(k, t, height, limit):
 
 
 class FailedFrontier:
-    def __init__(self, heights, t_full, command, *, pm=False):
+    def __init__(self, heights, t_full, command, *, pm=False, legacy_trace=False):
         self.pm = pm
+        self.legacy_trace = legacy_trace
         self.heights = heights
         self.t_full = t_full
         self.k_cap, self.leaf_limit = ad_host_caps(command)
@@ -114,12 +115,11 @@ class FailedFrontier:
         if not self.repeat:
             if self.schedule and pair == self.schedule[0]:
                 self.schedule.popleft()
-            elif (not skipped and self.order.startswith('skip-chain-scc')
+            elif (self.legacy_trace and self.order == 'skip-chain-scc'
                   and self.previous == (1, 0) and self.probe is None and self.decision is None
                   and pair != self.previous and any(
-                      pair == (min(r, max(self.heights), self.k_cap, self.t_full + 1),
-                               min(r - 1, self.t_full)) for r in range(2, 8))):
-                # Older traces identify the inserted probe by its lifted round.
+                      pair == (min(r, self.cap), min(r - 1, self.t_full)) for r in range(2, 8))):
+                # Legacy raw traces identify the probe by its lifted or certified-skipped pair.
                 self.probe = pair
                 if pair in self.schedule:
                     self.schedule.remove(pair)
@@ -143,8 +143,10 @@ class FailedFrontier:
         return self.fits(k, t) and all(self.contains_side(p, k, t) for p in (0, 1))
 
     def check_decision(self, decision):
+        if self.order not in ('skip-chain-scc', 'skip-chain-scc-attractor'):
+            raise ValueError('Invalid round history: unexpected SCC decision')
         check_probe_fields(decision, self.pm)
-        cap = min(max(self.heights), self.k_cap, self.t_full + 1)
+        cap = self.cap
         rank = decision['scc_attractor_rank' if self.order.endswith('-attractor') else 'scc_raw_rank']
         candidate = [min(rank, cap), min(rank - 1, self.t_full)] if rank >= 2 else None
         reason = None
@@ -154,6 +156,7 @@ class FailedFrontier:
         else:
             K, T = candidate
             if self.pm:
+                # Only (1,0) has been visited at the chain stall. All positive table pairs are untried.
                 for p, h in enumerate(self.heights):
                     credit[p] = sum((min(k, h), t) != (min(K, h), T) and not self.contains_side(p, k, t)
                                     and self.embeds(min(k, h), t, min(K, h), T)
@@ -188,7 +191,7 @@ DECISION_FIELDS = {*PROBE_FIELDS, 'scc_prepass_seconds'}
 
 
 def check_probe_fields(row, pm):
-    if not (DECISION_FIELDS | ESTIMATES <= row.keys()):
+    if not isinstance(row, dict) or not (DECISION_FIELDS | ESTIMATES <= row.keys()):
         raise ValueError('Invalid round history: incomplete SCC decision')
     for mode in ('raw', 'attractor'):
         rank, truncated = row[f'scc_{mode}_rank'], row[f'scc_{mode}_truncated']
@@ -207,10 +210,17 @@ def check_probe_fields(row, pm):
         raise ValueError('Invalid SCC probe diagnostics')
 
 
+_NO_RANK_REPORT = object()  # A legacy rank report explicitly gives either a pair or None.
+
+
 def check_skips(attempts, skips, heights, t_full, command, *, shaving, pm=False, decision=None,
-                legacy_probe=None, complete=False):
+                legacy_probe=_NO_RANK_REPORT, complete=False, finished=True):
     """Each completed attempt gives (k, t, Even won any, Odd won any)."""
     frontier = FailedFrontier(heights, t_full, command, pm=pm)
+    if skips and not frontier.pruning:
+        raise ValueError('Invalid round history: unexpected frontier skips')
+    needs_decision = (frontier.order == 'skip-chain-scc-attractor' or
+                      (frontier.order == 'skip-chain-scc' and frontier.pruning and legacy_probe is _NO_RANK_REPORT))
     known_empty = [None, None]
     certified = reused = 0
     pending = iter(skips)
@@ -240,7 +250,9 @@ def check_skips(attempts, skips, heights, t_full, command, *, shaving, pm=False,
         if (k, t) == (1, 0) and not (even or odd):
             if decision is not None:
                 frontier.check_decision(decision)
-            elif legacy_probe is not None:
+            elif needs_decision and (finished or index < len(attempts) or skip is not None):
+                raise ValueError('Invalid round history: missing SCC decision')
+            elif legacy_probe is not _NO_RANK_REPORT and legacy_probe is not None:
                 frontier.insert_probe(legacy_probe)
         while skip is not None and skip['after'] == index:
             if type(skip['after']) is not int or not frontier.contains(*skip['pair']):

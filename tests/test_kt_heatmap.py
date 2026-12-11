@@ -155,6 +155,14 @@ def test_unequal_ad_ks(tmp_path):
     assert row['final_pair'] == [2, 1] and row['won'] == [2, 2]
 
 
+def test_pm_attractor_backend_flags():
+    for suffix, flags in [('', []), ('-frontier', ['--failed-frontier'])]:
+        name = f'pm-strahler-skip-chain-scc-attractor{suffix}+iter'
+        assert name in kt.SUPPORTED_BACKENDS
+        assert kt.commands([name])[name] == ['pg2pmdot', '--algorithm=strahler', '--iter-shave',
+                                             '--search=skip-chain-scc-attractor', *flags, '--format=stats']
+
+
 @native
 @pytest.mark.parametrize('name', kt.SKIP_CHAIN)
 def test_skip_chain_stats_round_trip(tmp_path, name):
@@ -177,8 +185,9 @@ def test_skip_chain_stats_round_trip(tmp_path, name):
         if pm:
             expected += [(4, 1), (4, 2), (4, 3)]
         assert row['scc_probe'] == [3, 2]
-        assert row['scc_raw_rank'] == row['scc_attractor_rank'] == 3
-        assert row['scc_raw_truncated'] is False and row['scc_attractor_truncated'] is False
+        if order == maps.ATTRACTOR or name in maps.FRONTIER:
+            assert row['scc_raw_rank'] == row['scc_attractor_rank'] == 3
+            assert row['scc_raw_truncated'] is False and row['scc_attractor_truncated'] is False
     elif order == 'skip-chain-tab':
         expected = [(1, 0), (4, 1), (4, 2), (4, 3)] if pm else [(1, 0), (3, 1), (3, 2)]
     else:
@@ -206,7 +215,7 @@ def test_skip_chain_stats_round_trip(tmp_path, name):
     assert tuple(runs) == (*kt.BACKENDS, name)
     assert maps.visited_maxima(runs[name]) == tuple(map(max, zip(*expected)))
     assert runs[name][GAME]['winner_check'] == 'reference'
-    if name == maps.SALVAGE:
+    if pm and order == maps.ATTRACTOR:
         assert row['scc_probe_salvage_credit'] == [3, 2]
         with pytest.raises(ValueError, match='SCC decision'):
             maps.check_completion(dict(row, backend=name, game=GAME, scc_probe_salvage_credit=[2, 3]), 17)

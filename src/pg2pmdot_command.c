@@ -555,7 +555,10 @@ int pg2pmdot_command(int argc, char *argv[], CLIIO *io) {
   }
   solve_options.search_context = &output;
   solve_options.report_probe = report_probe;
-  output.log_frontier = solve_options.failed_frontier;
+  /* A single-player view omits the other player's probe evidence. */
+  output.log_frontier =
+      solve_options.failed_frontier ||
+      (solve_options.attractor_probe && output.player != AD_DOT_PLAYER_BOTH);
   if (solve_options.failed_frontier || solve_options.attractor_probe)
     solve_options.frontier_visit = report_frontier;
   size_t const n = pg_set_count(&preprocessed.active);
@@ -577,7 +580,7 @@ int pg2pmdot_command(int argc, char *argv[], CLIIO *io) {
   }
   if (output.json) {
     fputc(']', io->out);
-    if (solve_options.failed_frontier) {
+    if (output.log_frontier) {
       fprintf(io->out, ",\"schedule_bounds\":[%zu,%zu,%zu]", even_height,
               t_full, odd_height);
       frontier_json(io->out, &output);

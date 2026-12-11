@@ -1,6 +1,6 @@
 # SCC rank estimates
 
-At the first stalled chain pass, the raw and attractor search orders report two ranks on the
+At the first stalled chain pass, the raw and attractor search orders compute two ranks on the
 remaining vertices. Both use the same priority groups. Sort the priorities
 present in the residual and merge consecutive entries of the same parity.
 In each cyclic strongly connected component (SCC), take the vertices in its
@@ -19,7 +19,8 @@ if at least two children attain it. The game takes the maximum over its
 cyclic roots, or zero if it is acyclic. After six cuts, each surviving cyclic
 component contributes one and sets the truncation flag for that traversal.
 The stats prefix `r=… probe=…` gives the raw rank and the pair selected by the active order.
-The suffix gives `attractor_rank`, `raw_truncated`, and `attractor_truncated`.
+The attractor order and raw SCC with `--failed-frontier` also report
+`attractor_rank`, `raw_truncated`, and `attractor_truncated`.
 
 Compressing 64-bit priorities takes at most eight radix passes. For each rank,
 one Kosaraju pass per depth finds the SCCs of all active vertices. Disjoint

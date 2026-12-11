@@ -24,6 +24,7 @@ class _FrontierReplay:
         self.empty = [None, None]
         self.reused = [False, False]
         self.certified = self.known = 0
+        self.stalled_chain = False
         self.k = self.t = self.t_full = self.residual_size = 0
 
     def phase(self, event, levels):
@@ -32,7 +33,7 @@ class _FrontierReplay:
         if phase == 'preprocessed':
             self.residual_size = len(event['vertices'])
             self.t_full = self.residual_size.bit_length() - 1
-            self.frontier = FailedFrontier(self.heights, self.t_full, self.command)
+            self.frontier = FailedFrontier(self.heights, self.t_full, self.command, legacy_trace=True)
         elif phase == 'k_raised':
             self.k = event['value']
         elif phase == 't_raised':
@@ -47,6 +48,8 @@ class _FrontierReplay:
             if player == 1:
                 assert self.empty[0] is not None and self.frontier.fits(self.k, self.t), event
                 self.frontier.visit(self.k, self.t, productive=self.shaving and not all(self.empty))
+                if (self.k, self.t) == (1, 0) and all(self.empty):
+                    self.stalled_chain = True
                 self.known += sum(self.reused)
                 for p in (0, 1):
                     if self.empty[p] and not self.reused[p]:
@@ -197,6 +200,9 @@ class Replay:
             for depth in range(len(path) + 1):
                 self.levels[player][path[:depth]] = event['h'] + 2 * (len(path) - depth)
         elif kind == 'result':
+            if self.scc_probe and self.frontier.stalled_chain and (
+                    self.frontier.frontier.order.endswith('-attractor') or 'certified_empty_passes' in event):
+                assert self.frontier.frontier.decision is not None, 'missing SCC decision'
             if 'certified_empty_passes' in event:
                 assert self.frontier is not None, event
                 for field, expected in (('certified_empty_passes', self.frontier.certified),

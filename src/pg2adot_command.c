@@ -242,6 +242,15 @@ static void write_lifting_stats(CLIIO *io, ADLiftSolveStats const *stats,
                                 ADLiftOptions const *options,
                                 ADResult const *result, char const *search) {
   char const *name = options->symmetric ? "lifting-sym" : "lifting";
+  SCCProbe const *probe = &stats->probe;
+  bool const diagnostics = options->attractor_probe || options->failed_frontier;
+  if (!diagnostics && probe->estimate.raw_rank) {
+    fprintf(io->err, "scc-rank: r=%d probe=", probe->estimate.raw_rank);
+    if (probe->k)
+      fprintf(io->err, "(%zu,%zu)\n", probe->k, probe->t);
+    else
+      fputs("none\n", io->err);
+  }
   fprintf(io->err, "%s: vertices=%zu t_full=%zu result=%s", name,
           stats->vertices, stats->t_full, result_kind(result));
   if (options->scc_probe || options->failed_frontier) {
@@ -255,7 +264,7 @@ static void write_lifting_stats(CLIIO *io, ADLiftSolveStats const *stats,
     fprintf(io->err, " odd_height=%zu", stats->player[PG_ODD].height);
   }
   fputc('\n', io->err);
-  if (options->failed_frontier || options->scc_probe) {
+  if (diagnostics) {
     frontier_counts_stats(
         io->err,
         (FrontierCounts){.certified_empty = stats->certified_empty_passes,
@@ -1125,7 +1134,8 @@ int pg2adot_command(int argc, char *argv[], CLIIO *io) {
         }
       }
       fputc(']', io->out);
-      if (lift_stats.probe.estimate.raw_rank) {
+      if ((lift_options.attractor_probe || lift_options.failed_frontier) &&
+          lift_stats.probe.estimate.raw_rank) {
         fputs(",\"scc_decision\":", io->out);
         scc_probe_json(io->out, &lift_stats.probe);
       }

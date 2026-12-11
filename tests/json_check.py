@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'python'))
-from strahler._frontier import check_probe_fields, check_skips
+from strahler._frontier import check_skips, host_options
 
 
 def natural(value):
@@ -88,7 +88,7 @@ def metrics(value):
 
 
 def frontier_history(value, options):
-    skips, rounds = value['frontier_skips'], value['round_pairs']
+    skips, rounds = value.get('frontier_skips', []), value['round_pairs']
     assert isinstance(skips, list)
     for skip in skips:
         assert set(skip) == {'pair', 'after'}
@@ -106,6 +106,7 @@ def frontier_history(value, options):
         attempts = value.get('frontier_attempts', [])
         assert isinstance(attempts, list)
     if not (attempts or skips):
+        assert 'scc_decision' not in value
         return
     n = value['game']['vertices'] - sum(map(len, value['initial_won']))
     heights = [p['H'] for p in value['parameters']]
@@ -142,9 +143,9 @@ def document(value):
             if 'frontier_attempts' in value:
                 fields.insert(-1, 'frontier_attempts')
             fields.insert(-1, 'frontier_skips')
+        if ('--failed-frontier' in options or host_options(options).get('--search') == 'skip-chain-scc-attractor'
+                or 'scc_decision' in value):
             frontier_history(value, options)
-        if 'scc_decision' in value:
-            check_probe_fields(value['scc_decision'], False)
         if 'round_pairs' in value:
             fields.insert(-1, 'round_pairs')
             assert isinstance(value['round_pairs'], list)
@@ -152,6 +153,7 @@ def document(value):
                 pair(attempt, natural)
                 assert attempt[0] >= 1
         if 'scc_decision' in value:
+            assert isinstance(value['scc_decision'], dict)
             fields.insert(-1, 'scc_decision')
         assert list(value)[4:] == fields
         pair(value['initial_won'], ids)
@@ -179,15 +181,31 @@ def document(value):
             prefix(value['tree'])
         else:
             fields = ['game', 'rounds']
-            if '--failed-frontier' in value['options']:
-                fields += ['schedule_bounds', 'frontier_attempts', 'frontier_skips', 'certified_empty_passes',
-                           'frontier_skipped_pairs', 'frontier_skipped_player_passes', 'known_empty_passes']
-                even, t, odd = value['schedule_bounds']
-                skips, attempts = value['frontier_skips'], value['frontier_attempts']
-                assert value['frontier_skipped_pairs'] == len(skips)
-                assert value['frontier_skipped_player_passes'] == 2 * len(skips)
+            options = host_options(value['options'])
+            probe_order = options.get('--search') == 'skip-chain-scc-attractor'
+            assert '--salvage-gate' not in options or probe_order
+            rounds = value['rounds']
+            recorded = '--failed-frontier' in options or (probe_order and options.get('--player', 'both') != 'both')
+            if recorded or probe_order:
+                trees = rounds[0]['trees']
+                active = (value['game']['vertices'] - sum(len(tree['shaved']) for tree in trees)
+                          if all(trees) else None)
+                if recorded:
+                    fields += ['schedule_bounds', 'frontier_attempts', 'frontier_skips', 'certified_empty_passes',
+                               'frontier_skipped_pairs', 'frontier_skipped_player_passes', 'known_empty_passes']
+                    even, t, odd = value['schedule_bounds']
+                    skips, attempts = value['frontier_skips'], value['frontier_attempts']
+                    assert value['frontier_skipped_pairs'] == len(skips)
+                    assert value['frontier_skipped_player_passes'] == 2 * len(skips)
+                else:
+                    # An unpruned two-player run already records every effective host and outcome.
+                    even, odd = (tree['parameters']['depth'] + 1 for tree in trees)
+                    t = max(0, active.bit_length() - 1)
+                    skips = []
+                    attempts = [[max(tree['parameters']['k'] for tree in row['trees']),
+                                 row['trees'][0]['parameters']['t'], *(bool(tree['tree']) for tree in row['trees'])]
+                                for row in rounds]
                 assert even >= 1 and odd in (even, even + 1)
-                rounds = value['rounds']
                 assert rounds and all(1 <= row['round'] <= len(attempts) for row in rounds)
                 if '--iter-shave' in value['options']:
                     assert [row['round'] for row in rounds] == list(range(1, len(attempts) + 1))
@@ -200,9 +218,6 @@ def document(value):
                         assert [even, odd][p] == params['depth'] + 1
                         assert (params['k'], params['t']) == (min(k, params['depth'] + 1), budget)
                         assert bool(tree['tree']) == won[p]
-                trees = rounds[0]['trees']
-                active = (value['game']['vertices'] - sum(len(tree['shaved']) for tree in trees)
-                          if all(trees) else None)
                 if active is not None:
                     assert t == max(0, active.bit_length() - 1)
                 # When a player is hidden, the first complete, empty pair also
@@ -210,17 +225,19 @@ def document(value):
                 empty = rounds[0]['complete'] and rounds[0]['round'] == 1 and not any(attempts[0][2:])
                 if active == 0 or empty:
                     assert t == 0
+                    assert 'scc_decision' not in value
                     assert not skips and len(attempts) == 1 and attempts[0][2:] == [False, False]
                     counts = (0, 0)
                 else:
                     counts = check_skips(attempts, skips, (even, odd), t, value['options'], pm=True,
                                          shaving='--iter-shave' in value['options'], complete=rounds[-1]['complete'],
                                          decision=value.get('scc_decision'))
-                for key, count in zip(('certified_empty_passes', 'known_empty_passes'), counts):
-                    assert type(value[key]) is int and value[key] == count
+                if recorded:
+                    for key, count in zip(('certified_empty_passes', 'known_empty_passes'), counts):
+                        assert type(value[key]) is int and value[key] == count
             if 'scc_decision' in value:
+                assert probe_order and isinstance(value['scc_decision'], dict)
                 fields += ['scc_decision']
-                check_probe_fields(value['scc_decision'], True)
             assert list(value)[4:] == fields
             assert isinstance(value['rounds'], list) and value['rounds']
             previous = 0

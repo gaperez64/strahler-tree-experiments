@@ -255,7 +255,7 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
     return run_strahler(solver, player, k, t);
   }
   solver->lifted[player] = false;
-  if (solver->options->failed_frontier || solver->options->scc_probe) {
+  if (solver->options->failed_frontier || solver->options->attractor_probe) {
     AD_TRACE(solver->options->trace, .kind = AD_TRACE_PHASE, .player = player,
              .name = "known_empty");
   }
@@ -551,7 +551,7 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
                 });
       }
     }
-    if (pruning || solver->options->scc_probe) {
+    if (pruning || solver->options->attractor_probe) {
       for (size_t p = 0; p < 2; p++) {
         if (!solver->lifted[p]) {
           solver->search->known_empty_passes++;
@@ -906,10 +906,12 @@ solve_once(PGGame const *game, PGSet const *domain, PGSet const *host_domain,
     }
   }
   scc_probe_schedule(probe, &search->queue);
-  if (solver->options->report_probe)
-    solver->options->report_probe(solver->options->probe_context, probe);
-  AD_TRACE(solver->options->trace, .kind = AD_TRACE_PHASE, .name = "scc_probe",
-           .probe = probe);
+  if (solver->options->attractor_probe || solver->options->failed_frontier) {
+    if (solver->options->report_probe)
+      solver->options->report_probe(solver->options->probe_context, probe);
+    AD_TRACE(solver->options->trace, .kind = AD_TRACE_PHASE,
+             .name = "scc_probe", .probe = probe);
+  }
   return true;
 }
 
@@ -1169,9 +1171,10 @@ bool ad_lift_solve(PGGame const *game, PGSet const *domain,
                                .known_empty = search.known_empty_passes,
                                .skipped_pairs = search.skip_count};
       AD_TRACE(trace, .kind = AD_TRACE_RESULT, .result = result,
-               .frontier_counts = options->failed_frontier || options->scc_probe
-                                      ? &counts
-                                      : nullptr);
+               .frontier_counts =
+                   options->failed_frontier || options->attractor_probe
+                       ? &counts
+                       : nullptr);
     }
     if (success && trace->failed) {
       ad_result_destroy(result);

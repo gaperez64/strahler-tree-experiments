@@ -311,7 +311,7 @@ def stats_summary(name, path, outcome, vertices, command=()):
                         total = sum(won)
                         pair = joint_pair(parameters, k_field)
                         rounds.append((pair, total - accounted))
-                        if frontier:
+                        if frontier or scc:
                             attempts.append([*pair, won[0] != even_before, int(values['non_top']) != 0])
                         accounted = total
                 elif not iterative:
@@ -355,7 +355,7 @@ def stats_summary(name, path, outcome, vertices, command=()):
             raise ValueError('Missing SCC rank report after chain stall')
     if (scc or frontier) and bounds and outcome != 'complete':
         probe_fields['schedule_bounds'] = bounds
-    if frontier:
+    if frontier or (pm and scc):
         if finished and skip_count != len(skips):
             raise ValueError('Missing failed-frontier diagnostics')
         if not finished and skip_count != len(skips):
@@ -379,7 +379,7 @@ def stats_summary(name, path, outcome, vertices, command=()):
                 raise ValueError('Invalid round history: missing frontier heights')
             _frontier.check_skips(attempts, skips, (bounds[0], odd), bounds[1], command, shaving=True, pm=pm,
                                   decision=probe_fields if 'scc_probe_candidate' in probe_fields else None,
-                                  legacy_probe=probe_fields.get('scc_probe'))
+                                  legacy_probe=probe_fields.get('scc_probe'), finished=finished)
             probe_fields['frontier_attempts'] = attempts
         rounds = [(pair, n) for pair, n in rounds if n is not None]
     if not finished:

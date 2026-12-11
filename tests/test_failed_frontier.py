@@ -1,4 +1,5 @@
 """Compare certified skips with the complete baseline certificates they replace."""
+import gzip
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,20 @@ ORDERS = ('lexicographic', 'ratio', 'table', 'monotone-tab', 'skip-chain',
 def solve(game, options):
     return subprocess.run([BINARY, '--algorithm=lifting', '--format=json', *options, game],
                           text=True, capture_output=True, timeout=30)
+
+
+def test_plain_raw_scc_output_matches_845598c(tmp_path):
+    golden = ROOT / 'tests/golden'
+    flags = ['--search=skip-chain-scc', '--iter-shave', '--format=json', '--stats', '--trace=raw-scc.jsonl']
+    run = subprocess.run([BINARY, *flags], input=(GAMES / 'disagree_lifting_strahler.pg').read_bytes(),
+                         cwd=tmp_path, capture_output=True, check=True)
+    expected = (golden / 'raw-scc.json').read_bytes()
+    version = json.dumps(json.loads(run.stdout)['version']).encode()
+    baseline = json.dumps(json.loads(expected)['version']).encode()
+    assert run.stdout.replace(version, baseline, 1) == expected
+    assert run.stderr == (golden / 'raw-scc.stats').read_bytes()
+    trace = (tmp_path / 'raw-scc.jsonl').read_bytes()
+    assert trace.replace(version, baseline, 1) == gzip.decompress((golden / 'raw-scc.jsonl.gz').read_bytes())
 
 
 def differential(game, order, *extra):
@@ -176,6 +191,15 @@ def test_saturated_probe_skips_and_completes(tmp_path):
     assert replay.frontier_skips == [(3, 1)]
 
 
+def test_legacy_trace_with_certified_probe_skip():
+    # 43edfc9, frontier_failed_probe.pg, raw SCC with --failed-frontier --tree-k=1.
+    replay = Replay()
+    with gzip.open(ROOT / 'tests/golden/raw-scc-frontier-stage2.jsonl.gz') as stream:
+        for line in stream:
+            replay.apply(json.loads(line))
+    assert replay.frontier_skips == [(1, 2)]
+
+
 @pytest.mark.parametrize('options', [[], ['--algorithm=lifting-sym', '--search=table'],
                                      ['--adaptive-t'], ['--algorithm=zielonka']])
 def test_flag_requires_independent_ad_search(options):
@@ -279,6 +303,8 @@ def test_pm_frontier_preserves_certificates(order, shaving):
             assert game.name == 'incomplete.pg' or old.stderr == new.stderr
             continue
         baseline, optimized = json.loads(old.stdout), json.loads(new.stdout)
+        if order == 'skip-chain-scc-attractor':
+            document(baseline)
         document(optimized)
         skipped = {skip['after'] + i + 1 for i, skip in enumerate(optimized['frontier_skips'])}
         saw_skip |= bool(skipped)
@@ -329,9 +355,15 @@ def test_pm_salvage_mechanism(tmp_path):
             assert result['frontier_attempts'][2][:2] == [5, 1]
         independent = json.loads(pm_run(game, *flags).stdout)
         assert independent['rounds'] == result['rounds']
-        decision['scc_probe_salvage_credit'][0] += 1
-        with pytest.raises(ValueError, match='SCC decision'):
-            document(result)
+        for doc in (independent, result):
+            document(doc)
+            with pytest.raises(ValueError, match='missing SCC decision'):
+                document({k: v for k, v in doc.items() if k != 'scc_decision'})
+            for field, wrong in [('scc_probe_candidate', [1, 1]), ('scc_probe_selected', [1, 1]),
+                                 ('scc_probe_rejection_reason', 'already_tried'),
+                                 ('scc_probe_salvage_credit', [1, 0] if rank == 2 else [7, 4])]:
+                with pytest.raises(ValueError, match='SCC decision'):
+                    document(dict(doc, scc_decision={**doc['scc_decision'], field: wrong}))
 
 
 def test_pm_frontier_rejects_unsupported_modes():
@@ -348,6 +380,16 @@ def test_pm_empty_preprocessed_frontier(player):
     result = pm_run(GAMES / 'even_loop.pg', f'--player={player}', '--initial-shave=all',
                     '--search=ratio', '--failed-frontier')
     document(json.loads(result.stdout))
+
+
+@pytest.mark.parametrize('player', ['even', 'odd'])
+def test_pm_single_player_probe_evidence(player):
+    flags = [f'--player={player}', '--search=skip-chain-scc-attractor', '--iter-shave']
+    probe = json.loads(pm_run(GAMES / 'frontier_failed_probe.pg', *flags).stdout)
+    document(probe)
+    del probe['scc_decision']
+    with pytest.raises(ValueError, match='missing SCC decision'):
+        document(probe)
 
 
 def test_pm_shave_and_asymmetric_probe():

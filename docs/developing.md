@@ -494,7 +494,9 @@ standard input. The default algorithm is attractor-decomposition lifting.
   reuses, skipped pairs and the player passes omitted by those skips.
   A skipped pair contributes two omitted passes.
   The optional heat-map variants are `lifting-skip-chain-scc-attractor+iter`,
-  `lifting-skip-chain-scc-attractor-frontier+iter` and
+  `lifting-skip-chain-scc-attractor-frontier+iter`,
+  `pm-strahler-skip-chain-scc-attractor+iter`,
+  `pm-strahler-skip-chain-scc-attractor-frontier+iter` and
   `pm-strahler-skip-chain-scc-attractor-frontier-salvage+iter`.
   [PM proof and gate](failed-frontier.md#why-lemma-a-applies-to-strahler-pm).
 - `--failed-frontier` enables whole-pair skipping for non-symmetric AD with
@@ -505,7 +507,9 @@ standard input. The default algorithm is attractor-decomposition lifting.
   of distinct attempted pairs preceding it. Rows with skips retain each
   completed `frontier_attempts` entry as `[k, t, even_won_any, odd_won_any]`,
   including productive repeats. Frontier stats include Odd's height as the
-  third `schedule_bounds` entry for incomplete reports. [Proof and scope](failed-frontier.md).
+  third `schedule_bounds` entry for incomplete reports. PM also includes both
+  players' attempt history in single-player attractor-search JSON so the
+  probe decision can be replayed. [Proof and scope](failed-frontier.md).
 - `--kary=A` lifts in the full `A`-ary tree with each player's full height
   `H`, which is not bounded by a Strahler number. The result may be partial;
   it is complete when `A` is at least the number of vertices.

@@ -27,8 +27,10 @@ SKIP_CHAIN['lifting-skip-chain-scc+iter'] = 'skip-chain-scc'
 FRONTIER = {f'lifting-{order}-frontier+iter': order for order in ('skip-chain-scc', 'skip-chain-tab')}
 ATTRACTOR = 'skip-chain-scc-attractor'
 SALVAGE = 'pm-strahler-skip-chain-scc-attractor-frontier-salvage+iter'
-SKIP_CHAIN['lifting-skip-chain-scc-attractor+iter'] = ATTRACTOR
-FRONTIER.update({'lifting-skip-chain-scc-attractor-frontier+iter': ATTRACTOR, SALVAGE: ATTRACTOR})
+for backend in ('lifting', 'pm-strahler'):
+    SKIP_CHAIN[f'{backend}-{ATTRACTOR}+iter'] = ATTRACTOR
+    FRONTIER[f'{backend}-{ATTRACTOR}-frontier+iter'] = ATTRACTOR
+FRONTIER[SALVAGE] = ATTRACTOR
 SKIP_CHAIN.update(FRONTIER)
 SCC = {name for name, order in SKIP_CHAIN.items() if order in ('skip-chain-scc', ATTRACTOR)}
 FRONTIER_COUNTS = {'certified_empty_passes', 'frontier_skipped_pairs', 'frontier_skipped_player_passes',
@@ -42,7 +44,8 @@ LABELS = {'lifting': 'AD', 'pm-strahler': 'PM', 'lifting-adaptive+iter': 'AD ada
           'pm-strahler-adaptive+iter': 'PM adaptive + iter',
           **{name: f'{"PM" if name.startswith("pm-") else "AD"} {order} + iter'
              for name, order in SKIP_CHAIN.items()},
-          **{name: f'AD {order} + frontier + iter' for name, order in FRONTIER.items()},
+          **{name: f'{"PM" if name.startswith("pm-") else "AD"} {order} + frontier + iter'
+             for name, order in FRONTIER.items()},
           SALVAGE: 'PM attractor SCC + frontier + salvage + iter',
           'lifting-adaptive': 'AD adaptive', 'pm-strahler-lexicographic': 'PM lexicographic',
           'lifting-sym-skip-chain-tab+iter': 'AD-sym skip-chain-tab + iter',
@@ -167,7 +170,8 @@ def scheduled_pairs(row, history, command, height=None, odd_height=None, t_max=N
         positioned = [dict(skip, after=ends[skip['after'] - 1]) for skip in skips]
         counts = check_skips(attempts, positioned, (height, odd_height), t_max, command, shaving=True,
                              pm=pm, decision=row if 'scc_probe_candidate' in row else None,
-                             legacy_probe=row.get('scc_probe'), complete=row.get('outcome') == 'complete')
+                             legacy_probe=row.get('scc_probe'), complete=row.get('outcome') == 'complete',
+                             finished=row.get('outcome', 'complete') in ('partial', 'complete'))
         if FRONTIER_COUNTS <= row.keys() and row.get('outcome') in ('partial', 'complete'):
             if (row['certified_empty_passes'], row['known_empty_passes']) != counts:
                 raise ValueError('Invalid round history: inconsistent empty pass counts')
@@ -203,7 +207,7 @@ def check_table_history(row, height, t_max, command=(), *, odd_height=None):
     if SKIP_CHAIN[row['backend']] == ATTRACTOR and (finished or len(history) > 1):
         if ('scc_raw_rank' in row or len(history) > 1) and not DECISION_FIELDS <= row.keys():
             raise ValueError(f'{error}: missing SCC decision')
-    if pm and history and row['backend'] in FRONTIER and not row.get('frontier_attempts'):
+    if pm and history and SKIP_CHAIN[row['backend']] == ATTRACTOR and not row.get('frontier_attempts'):
         raise ValueError(f'{error}: missing PM frontier evidence')
     history = scheduled_pairs(row, list(map(tuple, history)), command, height, odd_height, t_max)
     if height is not None and odd_height is not None:
@@ -403,7 +407,7 @@ def apply_record(checkpoints, runs, row, command=()):
                           'detail', 'peak_rss_mib', 'returncode', 'final_pair', 'parameters',
                           'pairs_used', 'start_winner', 'won'}
     scc = row['backend'] in SCC
-    if row['backend'] in FRONTIER or '--failed-frontier' in command:
+    if row['backend'] in FRONTIER or '--failed-frontier' in command or (scc and row['backend'].startswith('pm-')):
         measurement_fields.update(('frontier_skips', 'frontier_attempts'))
         measurement_fields.update(FRONTIER_COUNTS)
     if scc:
