@@ -61,6 +61,9 @@ an example: Even certifies three vertices in the chain at t=0,
 and all five at t=1. Copying the chain solution misses vertices 1 and 2.
 The copied witness remains a valid decomposition of its old dominion, but
 does not compute the new least labelling or necessarily the winning region.
+Both AD and Strahler PM can stall with every vertex at TOP on a chain, then
+certify the entire residual on a larger host.
+[Four-vertex counterexample](reverse-embedding-seeds.md#a-stalled-pass-on-four-vertices)
 
 For fixed K, `U^K_{t,H}` embeds in `U^K_{t+1,H}`. This follows by
 simultaneous induction in the U/V recurrence in [stree.c](../src/stree.c):

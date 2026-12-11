@@ -987,6 +987,38 @@ def test_table_repeats_a_productive_unary_pair():
         assert visited_pairs(run)[:2] == [(1, 0), (1, 0)]
 
 
+def test_larger_host_certifies_vertices_at_top_before_and_after_a_shave():
+    path = EXAMPLES.parent / 'tests/games/reverse_seed_stall.pg'
+    survivors = [0, 1, 2, 3]
+    with strahler.Game.from_file(path) as game:
+        for search in ('skip-chain-tab', 'skip-chain-scc'):
+            ad = strahler.decompose(game, 'lifting', search=search, iter_shave=True)
+            assert ad.data['round_pairs'] == [[1, 0], [1, 0], [2, 1]]
+            first, stall = ad.data['shaves']
+            assert first['attracted'] == [[4], []]
+            assert stall['certified']['unresolved'] == survivors
+            assert stall['attracted'] == [[], []]
+            assert ad.complete and ad.data['regions'] == [survivors, []]
+
+        pm = strahler.progress_measures(game, search='skip-chain-tab', iter_shave=True)
+        first, stall, solved = pm['rounds']
+        assert [(r['trees'][0]['parameters']['k'], r['trees'][0]['parameters']['t'])
+                for r in pm['rounds']] == [(1, 0), (1, 0), (2, 1)]
+        assert first['unresolved'] == stall['unresolved'] == survivors
+        assert solved['complete'] and tree_vertices(solved['trees'][0]['tree']) == set(survivors)
+
+
+def test_reverse_seed_also_overshoots_at_fixed_k():
+    # Four level-0 self-loops need four children. Priority 2 closes the cycle.
+    text = ('0 0 1 0,7; 1 1 1 0; 2 0 1 2,1; 3 1 1 2; '
+            '4 0 1 4,3; 5 1 1 4; 6 0 1 6,5; 7 2 1 6;')
+    with strahler.Game.from_text(text) as game:
+        for t, finite in ((1, set()), (2, set(range(8)))):
+            ad = strahler.decompose(game, 'lifting', tree_k=2, tree_t=t)
+            pm = strahler.progress_measures(game, k=2, t=t)
+            assert ad_wins(ad) == pm_wins(pm) == [finite, set()]
+
+
 def test_fixed_pm_repeats_until_complete_without_changing_the_pair():
     with strahler.Game.from_file(EXAMPLES.parent / 'tests/games/lifted_shape.pg') as game:
         once = strahler.progress_measures(game, k=1, t=0, iter_shave=True)

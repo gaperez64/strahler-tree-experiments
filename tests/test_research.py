@@ -154,6 +154,28 @@ class ResearchTests(unittest.TestCase):
         _, count = lift(game, {0, 1}, old, initial={0: 0, 1: old.top})
         self.assertGreater(count, 0)  # ceiling projection breaks a regular one
 
+    def test_reverse_seed_stays_above_the_cold_solution(self):
+        game = read_game(ROOT / 'tests/games/reverse_seed_stall.pg', BINARY)
+        old = Host(utree(1, 0, 2), 0, 2)
+        new = Host(utree(2, 1, 2), 0, 2)
+        active = set(range(5))
+        survivors = {0, 1, 2, 3}
+        old_child = old.root[3][0][0]
+        old_labels, _ = lift(game, active, old)
+        self.assertEqual(old_labels, dict.fromkeys(survivors, old.top) | {4: old_child})
+
+        # A chain can choose any of the three target children. Only its
+        # regular child and TOP occur in the settled source labelling.
+        self.assertEqual(len(new.root[3]), 3)
+        for domain in (active, survivors):
+            cold, _ = lift(game, domain, new)
+            for child, _, _, _ in new.root[3]:
+                image = {old_child: child, old.top: new.top}
+                seed = {v: image[old_labels[v]] for v in domain}
+                self.assertTrue(all(cold[v] <= seed[v] for v in domain))
+                self.assertTrue(all(cold[v] < seed[v] for v in survivors))
+                self.assertEqual(lift(game, domain, new, initial=seed), (seed, 0))
+
 
 if __name__ == '__main__':
     unittest.main()
