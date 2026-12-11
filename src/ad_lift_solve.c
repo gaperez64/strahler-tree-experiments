@@ -431,7 +431,8 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
       shape->k = smaller(pair.k, shape->k_full);
       shape->t = pair.t;
       shape->host_nodes = shape->host_leaves = shape->host_positions = 0;
-      shape->lift = (ADLiftStats){.top_count = solver->stats->vertices};
+      shape->lift = (ADLiftStats){.max_position = SIZE_MAX,
+                                  .top_count = solver->stats->vertices};
       shape->tree = (ADTreeMetrics){0};
     }
   }

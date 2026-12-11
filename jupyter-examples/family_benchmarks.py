@@ -40,7 +40,7 @@ BASELINE_CONCURRENCY = 'One case at a time for both local Zielonka and Oink, inc
 ROOT = HERE.parent
 WORKER_FILES = ('jupyter-examples/family_benchmarks.py', 'jupyter-examples/family_pair_plan.py',
                 'jupyter-examples/fixed_pair_maps.py', 'jupyter-examples/lexicographic_nester.py',
-                'scripts/gen_host_order.py')
+                'scripts/gen_host_order.py', 'jupyter-examples/_parameter_order.py')
 # Worker bundle and entry point used by the shipped CABP launcher.
 SHIPPED_CABP_REVISION = '186d25a78eba25c6998ce92826e9c3199eb35a9b'
 SHIPPED_CABP_WORKER = ('9f255ac1ad92d0210653a12d368be8346850a329cebac631483c948770a4620b',

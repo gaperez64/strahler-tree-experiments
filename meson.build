@@ -1609,7 +1609,7 @@ if python_option.enabled()
   python_module = import('python').find_installation(pure : true)
   python_module.install_sources(
     'python/strahler/__init__.py', 'python/strahler/_native.py',
-    'python/strahler/_frontier.py', 'python/strahler/_replay.py', 'python/strahler/_widget_state.py',
+    'python/strahler/_parameter_order.py', 'python/strahler/_frontier.py', 'python/strahler/_replay.py', 'python/strahler/_widget_state.py',
     'python/strahler/widgets.py', subdir : 'strahler',
     install_tag : 'python-runtime')
 endif

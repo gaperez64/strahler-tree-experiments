@@ -223,17 +223,22 @@ def test_fixed_residual_ends_on_a_skipped_pair():
         assert f"top={len(new['unresolved'])}" in summary.split()
 
 
-def test_trace_rejects_out_of_cap_skip(tmp_path):
+@pytest.mark.parametrize('bad', [[2, 0], [1, 0], [1, 2]])
+def test_validators_reject_wrong_skip(tmp_path, bad):
     trace = tmp_path / 'capped.jsonl'
     run = solve(GAMES / 'frontier_failed_probe.pg',
                 ['--search=lexicographic', '--failed-frontier', '--tree-k=1', '--trace=' + str(trace)])
     assert run.returncode == 0
+    doc = json.loads(run.stdout)
+    doc['frontier_skips'][0]['pair'] = bad
+    with pytest.raises(AssertionError):
+        document(doc)
     replay = Replay()
     for event in map(json.loads, trace.read_text().splitlines()):
         if event.get('phase') == 'frontier_skipped':
             assert event['round_pair'] == [1, 1]
             with pytest.raises(AssertionError):
-                replay.apply(dict(event, round_pair=[2, 0]))
+                replay.apply(dict(event, round_pair=bad))
             return
         replay.apply(event)
     pytest.fail('missing frontier skip')

@@ -18,6 +18,7 @@ class _FrontierReplay:
 
     def __init__(self, command):
         self.command = command
+        self.shaving = '--iter-shave' in command
         self.frontier = None
         self.heights = [0, 0]
         self.empty = [None, None]
@@ -41,17 +42,22 @@ class _FrontierReplay:
             self.reused[player] = True
         elif phase == 'dominion_certified':
             self.heights[player] = (levels[player][()] - player) // 2 + 1
-            self.empty[player] = not self.reused[player] and not event['vertices']
+            self.empty[player] = not event['vertices']
             if player == 1:
                 assert self.empty[0] is not None and self.frontier.fits(self.k, self.t), event
+                self.frontier.visit(self.k, self.t, productive=self.shaving and not all(self.empty))
                 for p in (0, 1):
-                    if self.empty[p]:
+                    if self.empty[p] and not self.reused[p]:
                         self.frontier.record(p, self.k, self.t)
         elif phase == 'shave_applied' and self.residual_size != len(event['vertices']):
             self.residual_size = len(event['vertices'])
             self.frontier.reset()
         elif phase == 'frontier_skipped':
             assert self.frontier.contains(*event['round_pair']), event
+            try:
+                self.frontier.visit(*event['round_pair'], skipped=True)
+            except ValueError as error:
+                raise AssertionError(str(error)) from error
 
 
 class Replay:

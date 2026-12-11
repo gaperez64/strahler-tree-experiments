@@ -1086,6 +1086,26 @@ static void test_solver_inputs(void) {
 }
 
 int main(void) {
+  {
+    FILE *input = fopen("tests/games/frontier_failed_probe.pg", "r");
+    PGGame game = {0};
+    PGParseError error = {0};
+    assert(input && pg_game_read(input, &game, &error));
+    assert(fclose(input) == 0);
+    PGSet domain = full_domain(&game);
+    ADLiftOptions options = options_for(AD_LIFT_HOST_ADAPTIVE, 1);
+    options.lexicographic = options.failed_frontier = true;
+    ADLiftSolveStats stats = {0};
+    ADResult result = solve(&game, &domain, &options, &stats);
+    assert(stats.last_pair_skipped);
+    for (size_t p = 0; p < 2; p++) {
+      assert(stats.player[p].lift.top_count == game.vertex_count);
+      assert(stats.player[p].lift.max_position == SIZE_MAX);
+    }
+    ad_result_destroy(&result);
+    pg_set_destroy(&domain);
+    pg_game_destroy(&game);
+  }
   test_tiny_games();
   test_ordered_two_children();
   test_top_attractor_and_pruning();
