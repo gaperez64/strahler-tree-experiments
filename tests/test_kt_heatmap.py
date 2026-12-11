@@ -876,6 +876,27 @@ def test_historical_completion_consistency(tmp_path):
 
 
 @native
+@pytest.mark.parametrize('name', [*maps.FRONTIER, 'pm-strahler-skip-chain-scc-attractor+iter'])
+def test_frontier_attempts_agree_with_winners_and_outcome(tmp_path, name):
+    binary, *flags = kt.commands([name])[name]
+    command = [BUILD / binary, *flags]
+    source = ROOT / 'tests/games/even_loop.pg'
+    row = dict(kt.solve(name, command, source, tmp_path, 5, 1, lambda: None, 1 << 20),
+               game=source.name, backend=name)
+    assert row['outcome'] == 'complete' and row['won'] == [1, 0]
+    # AD journals may omit attempts when no pair was skipped.
+    row.setdefault('frontier_attempts', [[1, 0, True, False]])
+    maps.check_measurement(row, 1, 0, command)
+    with pytest.raises(ValueError, match='winner totals'):
+        maps.check_measurement(dict(row, frontier_attempts=[[1, 0, False, True]],
+                                    certified_empty_passes=1), 1, 0, command)
+    with pytest.raises(ValueError, match='winner totals'):
+        maps.check_measurement(dict(row, frontier_attempts=row['frontier_attempts'] * 2), 1, 0, command)
+    with pytest.raises(ValueError, match='outcome'):
+        maps.check_measurement(dict(row, outcome='partial', final_pair=None), 1, 0, command)
+
+
+@native
 def test_frontier_skip_journal(tmp_path):
     name = 'lifting-skip-chain-scc-frontier+iter'
     binary, *flags = kt.commands([name])[name]
@@ -896,6 +917,8 @@ def test_frontier_skip_journal(tmp_path):
     restored = resumed[name][GAME]
     assert restored['frontier_skips'] == row['frontier_skips']
     assert [2, 1] not in restored['pairs_used']
+    with pytest.raises(ValueError, match='unresolved vertices'):
+        maps.check_measurement(dict(row, won=[0, 17]), 17, 4, command)
     for skips in ([], [{'after': 0, 'pair': [2, 1]}], [{'after': 2, 'pair': [2, 0]}],
                   [{'after': 3, 'pair': [2, 1]}]):
         with pytest.raises(ValueError, match='Invalid round history'):

@@ -74,7 +74,8 @@ def run(binary, checker, game, options, directory, counting=None):
     if counting is not None:
         trace.unlink()
         return None
-    replay = Replay()
+    raw_rank = re.search(rb'^scc-rank: r=(\d+) ', observed.stderr, re.MULTILINE)
+    replay = Replay(legacy_scc_rank=int(raw_rank[1]) if raw_rank else None)
     counts = Counter()
     checks, claims = [], []
     last = None

@@ -16,8 +16,9 @@ def vertices(node, side=True):
 class _FrontierReplay:
     """Check each skipped host against completed passes on the current residual."""
 
-    def __init__(self, command):
+    def __init__(self, command, legacy_scc_rank):
         self.command = command
+        self.legacy_scc_rank = legacy_scc_rank
         self.shaving = '--iter-shave' in host_options(command)
         self.frontier = None
         self.heights = [0, 0]
@@ -27,13 +28,29 @@ class _FrontierReplay:
         self.stalled_chain = False
         self.k = self.t = self.t_full = self.residual_size = 0
 
+    def visit(self, k, t, *, skipped=False, productive=False):
+        frontier = self.frontier
+        if (frontier.order == 'skip-chain-scc' and frontier.previous == (1, 0)
+                and not frontier.repeat and frontier.decision is None):
+            candidate = None
+            if self.legacy_scc_rank is not None:
+                candidate = frontier.probe_candidate(self.legacy_scc_rank)
+            elif frontier.pruning:
+                raise ValueError('Invalid round history: missing SCC decision or legacy scc-rank report')
+            elif any([k, t] == frontier.probe_candidate(r) for r in range(2, 8)):
+                # Plain raw traces without stats only record the lifted probe.
+                candidate = [k, t]
+            if candidate and candidate != [1, 0] and frontier.fits(*candidate):
+                frontier.insert_probe(candidate)
+        frontier.visit(k, t, skipped=skipped, productive=productive)
+
     def phase(self, event, levels):
         phase = event['phase']
         player = event['player']
         if phase == 'preprocessed':
             self.residual_size = len(event['vertices'])
             self.t_full = self.residual_size.bit_length() - 1
-            self.frontier = FailedFrontier(self.heights, self.t_full, self.command, legacy_trace=True)
+            self.frontier = FailedFrontier(self.heights, self.t_full, self.command)
         elif phase == 'k_raised':
             self.k = event['value']
         elif phase == 't_raised':
@@ -47,7 +64,7 @@ class _FrontierReplay:
             self.empty[player] = not event['vertices']
             if player == 1:
                 assert self.empty[0] is not None and self.frontier.fits(self.k, self.t), event
-                self.frontier.visit(self.k, self.t, productive=self.shaving and not all(self.empty))
+                self.visit(self.k, self.t, productive=self.shaving and not all(self.empty))
                 if (self.k, self.t) == (1, 0) and all(self.empty):
                     self.stalled_chain = True
                 self.known += sum(self.reused)
@@ -63,14 +80,15 @@ class _FrontierReplay:
             self.frontier.check_decision(event['probe'])
         elif phase == 'frontier_skipped':
             assert self.frontier.pruning and self.frontier.contains(*event['round_pair']), event
-            try:
-                self.frontier.visit(*event['round_pair'], skipped=True)
-            except ValueError as error:
-                raise AssertionError(str(error)) from error
+            self.visit(*event['round_pair'], skipped=True)
 
 
 class Replay:
-    def __init__(self):
+    def __init__(self, *, legacy_scc_rank=None):
+        """Stage-2 frontier traces record the raw rank only in the companion stats."""
+        if legacy_scc_rank is not None and (type(legacy_scc_rank) is not int or not 1 <= legacy_scc_rank <= 7):
+            raise ValueError('Invalid legacy SCC rank')
+        self.legacy_scc_rank = legacy_scc_rank
         self.nodes = [{}, {}]
         self.labels = [None, None]
         self.levels = [{}, {}]
@@ -140,7 +158,7 @@ class Replay:
             options = host_options(event.get('options', ()))
             self.scc_probe = options.get('--search') in ('skip-chain-scc', 'skip-chain-scc-attractor')
             if self.scc_probe or '--failed-frontier' in options:
-                self.frontier = _FrontierReplay(event['options'])
+                self.frontier = _FrontierReplay(event['options'], self.legacy_scc_rank)
             return
         assert event['step'] == self.step + 1, event
         self.step = event['step']
@@ -201,7 +219,8 @@ class Replay:
                 self.levels[player][path[:depth]] = event['h'] + 2 * (len(path) - depth)
         elif kind == 'result':
             if self.scc_probe and self.frontier.stalled_chain and (
-                    self.frontier.frontier.order.endswith('-attractor') or 'certified_empty_passes' in event):
+                    self.frontier.frontier.order.endswith('-attractor') or 'certified_empty_passes' in event or
+                    (self.frontier.frontier.pruning and self.legacy_scc_rank is None)):
                 assert self.frontier.frontier.decision is not None, 'missing SCC decision'
             if 'certified_empty_passes' in event:
                 assert self.frontier is not None, event

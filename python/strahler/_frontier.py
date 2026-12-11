@@ -51,9 +51,8 @@ def _host_fits(k, t, height, limit):
 
 
 class FailedFrontier:
-    def __init__(self, heights, t_full, command, *, pm=False, legacy_trace=False):
+    def __init__(self, heights, t_full, command, *, pm=False):
         self.pm = pm
-        self.legacy_trace = legacy_trace
         self.heights = heights
         self.t_full = t_full
         self.k_cap, self.leaf_limit = ad_host_caps(command)
@@ -66,7 +65,6 @@ class FailedFrontier:
         self.schedule = None
         self.repeat = False
         self.previous = None
-        self.probe = None
         self.pruning = '--failed-frontier' in options
         self.gate = '--salvage-gate' in options
         self.decision = None
@@ -86,6 +84,9 @@ class FailedFrontier:
                 self.start <= (k, t) and 1 <= k <= self.cap and
                 0 <= t <= max(int(self.order == 'pm-default'), self.t_full) < 64 and
                 all(host_fits((min(k, h), t), h, self.leaf_limit) for h in self.heights))
+
+    def probe_candidate(self, rank):
+        return [min(rank, self.cap), min(rank - 1, self.t_full)] if rank >= 2 else None
 
     def _schedule(self):
         height = max(self.heights)
@@ -113,18 +114,9 @@ class FailedFrontier:
         if self.repeat and (pair != self.previous or skipped):
             raise ValueError('Invalid round history: frontier skip or attempt after productive round')
         if not self.repeat:
-            if self.schedule and pair == self.schedule[0]:
-                self.schedule.popleft()
-            elif (self.legacy_trace and self.order == 'skip-chain-scc'
-                  and self.previous == (1, 0) and self.probe is None and self.decision is None
-                  and pair != self.previous and any(
-                      pair == (min(r, self.cap), min(r - 1, self.t_full)) for r in range(2, 8))):
-                # Legacy raw traces identify the probe by its lifted or certified-skipped pair.
-                self.probe = pair
-                if pair in self.schedule:
-                    self.schedule.remove(pair)
-            else:
+            if not self.schedule or self.schedule[0] != pair:
                 raise ValueError('Invalid round history: frontier skip or attempt out of order')
+            self.schedule.popleft()
         self.previous = pair
         self.repeat = productive
 
@@ -148,7 +140,7 @@ class FailedFrontier:
         check_probe_fields(decision, self.pm)
         cap = self.cap
         rank = decision['scc_attractor_rank' if self.order.endswith('-attractor') else 'scc_raw_rank']
-        candidate = [min(rank, cap), min(rank - 1, self.t_full)] if rank >= 2 else None
+        candidate = self.probe_candidate(rank)
         reason = None
         credit = [0, 0] if self.pm else None
         if not candidate:
@@ -181,7 +173,6 @@ class FailedFrontier:
         if pair in self.schedule:
             self.schedule.remove(pair)
         self.schedule.appendleft(pair)
-        self.probe = pair
 
 
 PROBE_FIELDS = ('scc_probe_candidate', 'scc_probe_selected', 'scc_probe_rejection_reason',

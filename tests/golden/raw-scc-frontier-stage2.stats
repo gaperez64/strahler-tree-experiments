@@ -1,0 +1,11 @@
+Skip-chain-scc search: partial at (K,t)=(1,0)
+scc-rank: r=3 probe=(1,2) attractor_rank=3 raw_truncated=0 attractor_truncated=0
+lifting: vertices=24 t_full=4 result=partial height=3 odd_height=3
+failed-frontier: certified_empty_passes=2 frontier_skipped_pairs=1 frontier_skipped_player_passes=2 known_empty_passes=0
+iter-shave: rounds=1
+iter-shave: round=1 k=1 t=0 shaved=0 even=0 odd=0
+failed-frontier: skipped k=1 t=2 after=1
+lifting: search=skip-chain-scc budget_exhausted=no
+lifting even: root_level=4 H=3 k_full=3 host=strahler K=1 t=0 host_nodes=3 host_leaves=1 positions=9 rounds=7 lifts=93 top=24 total_lifts=93 dominion=0 tree_nodes=0 tree_leaves=0 tree_height=0 strahler=0
+lifting odd: root_level=5 H=3 k_full=3 host=strahler K=1 t=0 host_nodes=3 host_leaves=1 positions=9 rounds=27 lifts=109 top=24 total_lifts=109 dominion=0 tree_nodes=0 tree_leaves=0 tree_height=0 strahler=0
+start: vertex=0 winner=unresolved

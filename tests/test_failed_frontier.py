@@ -3,6 +3,7 @@ import gzip
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -193,11 +194,25 @@ def test_saturated_probe_skips_and_completes(tmp_path):
 
 def test_legacy_trace_with_certified_probe_skip():
     # 43edfc9, frontier_failed_probe.pg, raw SCC with --failed-frontier --tree-k=1.
-    replay = Replay()
-    with gzip.open(ROOT / 'tests/golden/raw-scc-frontier-stage2.jsonl.gz') as stream:
-        for line in stream:
-            replay.apply(json.loads(line))
+    golden = ROOT / 'tests/golden'
+    stats = (golden / 'raw-scc-frontier-stage2.stats').read_text()
+    rank = int(re.search(r'^scc-rank: r=(\d+) ', stats, re.MULTILINE)[1])
+    replay = Replay(legacy_scc_rank=rank)
+    with gzip.open(golden / 'raw-scc-frontier-stage2.jsonl.gz') as stream:
+        events = list(map(json.loads, stream))
+    for event in events:
+        replay.apply(event)
     assert replay.frontier_skips == [(1, 2)]
+    forged = Replay(legacy_scc_rank=rank)
+    with pytest.raises(AssertionError, match='out of order'):
+        for event in events:
+            if event.get('phase') == 'frontier_skipped':
+                event = dict(event, round_pair=[1, 3])
+            forged.apply(event)
+    missing_rank = Replay()
+    with pytest.raises(AssertionError, match='legacy scc-rank'):
+        for event in events:
+            missing_rank.apply(event)
 
 
 @pytest.mark.parametrize('options', [[], ['--algorithm=lifting-sym', '--search=table'],
@@ -382,11 +397,20 @@ def test_pm_empty_preprocessed_frontier(player):
     document(json.loads(result.stdout))
 
 
-@pytest.mark.parametrize('player', ['even', 'odd'])
-def test_pm_single_player_probe_evidence(player):
+@pytest.mark.parametrize('player', ['even', 'odd', 'both'])
+@pytest.mark.parametrize('pruning', [False, True])
+@pytest.mark.parametrize('gate', [False, True])
+def test_pm_probe_evidence(player, pruning, gate):
     flags = [f'--player={player}', '--search=skip-chain-scc-attractor', '--iter-shave']
+    if pruning:
+        flags.append('--failed-frontier')
+    if gate:
+        flags.append('--salvage-gate')
     probe = json.loads(pm_run(GAMES / 'frontier_failed_probe.pg', *flags).stdout)
     document(probe)
+    if pruning or player != 'both':
+        with pytest.raises(AssertionError, match='schedule_bounds'):
+            document({k: v for k, v in probe.items() if k != 'schedule_bounds'})
     del probe['scc_decision']
     with pytest.raises(ValueError, match='missing SCC decision'):
         document(probe)

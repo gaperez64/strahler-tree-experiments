@@ -141,7 +141,7 @@ def scheduled_pairs(row, history, command, height=None, odd_height=None, t_max=N
         visits.append(tuple(pair))
         pos = after
     pm = row['backend'].startswith('pm-')
-    if skips or row.get('frontier_attempts'):
+    if skips or 'frontier_attempts' in row:
         if odd_height is None and row.get('parameters'):
             odd_height = row['parameters']['odd']['depth'] + 1 if pm else row['parameters']['odd']['H']
         if height is None or odd_height not in (height, height + (1 if pm else -1)) or odd_height < 1:
@@ -168,11 +168,23 @@ def scheduled_pairs(row, history, command, height=None, odd_height=None, t_max=N
         if pairs != history:
             raise ValueError('Invalid round history: frontier attempts differ from pairs used')
         positioned = [dict(skip, after=ends[skip['after'] - 1]) for skip in skips]
+        outcome = row.get('outcome', 'complete')
+        complete = outcome == 'complete'
+        finished = complete or outcome == 'partial'
         counts = check_skips(attempts, positioned, (height, odd_height), t_max, command, shaving=True,
                              pm=pm, decision=row if 'scc_probe_candidate' in row else None,
-                             legacy_probe=row.get('scc_probe'), complete=row.get('outcome') == 'complete',
-                             finished=row.get('outcome', 'complete') in ('partial', 'complete'))
-        if FRONTIER_COUNTS <= row.keys() and row.get('outcome') in ('partial', 'complete'):
+                             legacy_probe=row.get('scc_probe'), complete=complete, finished=finished)
+        if finished:
+            won = row.get('won')
+            if not isinstance(won, list) or len(won) != 2:
+                raise ValueError('Invalid round history: missing winner totals')
+            for player, total in enumerate(won):
+                wins = sum(attempt[2 + player] for attempt in attempts)
+                if type(total) is not int or wins > total or bool(wins) != bool(total):
+                    raise ValueError('Invalid round history: frontier attempts disagree with winner totals')
+            if productive != complete:
+                raise ValueError('Invalid round history: final frontier attempt disagrees with outcome')
+        if FRONTIER_COUNTS <= row.keys() and finished:
             if (row['certified_empty_passes'], row['known_empty_passes']) != counts:
                 raise ValueError('Invalid round history: inconsistent empty pass counts')
     return visits + history[pos:]
@@ -188,8 +200,8 @@ def check_table_history(row, height, t_max, command=(), *, odd_height=None):
         history = []
     check_scc_estimate(row)
     if leaf_limit == 0:
-        if (history != [] or row.get('frontier_skips') or row.get('scc_probe') is not None
-                or 'scc_raw_rank' in row or row.get('outcome') == 'complete'):
+        if (history != [] or row.get('frontier_skips') or row.get('frontier_attempts')
+                or row.get('scc_probe') is not None or 'scc_raw_rank' in row or row.get('outcome') == 'complete'):
             raise ValueError(error)
         return
     if not isinstance(history, list) or (finished and not history):
@@ -351,6 +363,9 @@ def check_measurement(row, vertices, maximum, command=()):
             check_table_history(row, height, t_max, command, odd_height=odd)
         else:
             scheduled_pairs(row, list(map(tuple, row.get('pairs_used') or [])), command, height, odd, t_max)
+        if (row['outcome'] == 'partial' and vertices is not None and row.get('frontier_attempts')
+                and sum(row['won']) >= vertices):
+            raise ValueError('Invalid round history: winner totals leave no unresolved vertices for a partial outcome')
     history = row.get('pairs_used')
     if (row['outcome'] in ('partial', 'timeout') and row.get('parameters') is not None
             and (history is not None or row['backend'].endswith('+iter'))):

@@ -123,6 +123,13 @@ def frontier_history(value, options):
 
 
 def document(value):
+    try:
+        _check_document(value)
+    except KeyError as error:
+        raise AssertionError(f'Missing required JSON field {error.args[0]!r}') from error
+
+
+def _check_document(value):
     assert isinstance(value, dict)
     assert list(value)[:4] == ['schema', 'version', 'algorithm', 'options']
     assert isinstance(value['version'], str) and value['version']
