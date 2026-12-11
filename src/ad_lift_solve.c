@@ -5,9 +5,11 @@
 #include <stdlib.h>
 
 #include "ad_lift_solve.h"
+#include "failed_frontier.h"
 #include "parameter_queue.h"
 #include "pg_attractor.h"
 #include "stree.h"
+#include "utils.h"
 
 static void solve_error(ADLiftError *error, char const *format, ...) {
   if (error == nullptr || error->message[0] != '\0') {
@@ -50,6 +52,15 @@ typedef struct {
 typedef struct {
   ParameterQueue queue;
   SCCProbe probe;
+  FailedHostFrontier frontier;
+  size_t certified_empty_passes;
+  size_t known_empty_passes;
+  size_t attempts;
+  ADFrontierAttempt *fixed_attempts;
+  size_t attempt_capacity;
+  ADFrontierSkip *skips;
+  size_t skip_count;
+  size_t skip_capacity;
 } ADSearch;
 
 typedef struct {
@@ -61,6 +72,7 @@ typedef struct {
   ADLiftError *error;
   ADSearch *search;
   PlayerOutcome outcome[2];
+  bool lifted[2];
   /* solve_once owns one fixed domain. Shaving removes both attractors
    * before the next solve_once, so none of these wins survive that cut. */
   PGSet known_won[2];
@@ -135,6 +147,7 @@ typedef struct {
   stats->host_nodes = host->node_count;
   stats->host_leaves = host->leaf_count;
   stats->host_positions = host->position_count;
+  solver->lifted[player] = true;
   stats->lift = labelling.stats;
   stats->total_lifts += labelling.stats.lifts;
   stats->tree = ad_tree_metrics(root);
@@ -240,6 +253,11 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
   if (known == nullptr || !known->valid || known->k != k || known->t != t ||
       solver->options->symmetric || solver->options->lift_known_empty) {
     return run_strahler(solver, player, k, t);
+  }
+  solver->lifted[player] = false;
+  if (solver->options->failed_frontier) {
+    AD_TRACE(solver->options->trace, .kind = AD_TRACE_PHASE, .player = player,
+             .name = "known_empty");
   }
   PlayerOutcome *outcome = solver->outcome + player;
   outcome_destroy(outcome);
@@ -381,6 +399,45 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
   return true;
 }
 
+/* A non-shaving search returns the last pair's dominions, even when both
+ * are empty. Preserve the seed its next Even pass would have inherited. */
+[[nodiscard]] static bool skip_pair(Solver *solver, ParameterPair pair) {
+  ADSearch *search = solver->search;
+  ADFrontierSkip const skip = {
+      .k = pair.k, .t = pair.t, .after = search->attempts};
+  PUSH_OR(search->skips, search->skip_count, search->skip_capacity, skip, {
+    solve_error(solver->error, "failed to record a frontier skip");
+    return false;
+  });
+  ADTrace *trace = solver->options->trace;
+  AD_TRACE(trace, .kind = AD_TRACE_PHASE, .name = "frontier_skipped",
+           .round_pair = &pair);
+  if (trace != nullptr && trace->failed) {
+    solve_error(solver->error, "trace observer stopped the run");
+    return false;
+  }
+  if (!solver->options->iter_shave) {
+    solver->stats->last_pair_skipped = true;
+    if (!solver->options->cold_passes &&
+        !pg_accumulate_wins(solver->game, solver->domain,
+                            &solver->outcome[PG_ODD].dominion, PG_ODD,
+                            &solver->known_won[PG_ODD])) {
+      solve_error(solver->error, "failed to attract the opponent's dominion");
+      return false;
+    }
+    for (size_t p = 0; p < 2; p++) {
+      outcome_destroy(solver->outcome + p);
+      ADLiftPlayerStats *shape = solver->stats->player + p;
+      shape->k = smaller(pair.k, shape->k_full);
+      shape->t = pair.t;
+      shape->host_nodes = shape->host_leaves = shape->host_positions = 0;
+      shape->lift = (ADLiftStats){.top_count = solver->stats->vertices};
+      shape->tree = (ADTreeMetrics){0};
+    }
+  }
+  return true;
+}
+
 /* Keep the initial n and heights while shaving. Ratio and lexicographic
  * search use the same hosts, certificates and per-player caps. */
 [[nodiscard]] static bool run_exhaustive(Solver *solver) {
@@ -407,6 +464,15 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
   }
   size_t k = solver->options->start_k == 0 ? 1 : solver->options->start_k;
   size_t t = smaller(solver->options->t, stats->t_full);
+  FailedHostFrontier *frontier = &solver->search->frontier;
+  bool const pruning = solver->options->failed_frontier;
+  if (pruning && frontier->failed[0] == nullptr &&
+      !failed_frontier_init(frontier, smaller(maximum, stats->player[0].k_full),
+                            smaller(maximum, stats->player[1].k_full),
+                            stats->t_full)) {
+    solve_error(solver->error, "failed to allocate the failed-host frontier");
+    return false;
+  }
   size_t previous_k = 0;
   bool ran[2] = {false, false};
   while (table   ? queue->ordered_valid
@@ -420,17 +486,27 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
         parameter_table_advance(queue);
         continue;
       }
-      bool skip = false;
-      for (size_t player = 0; player < 2; player++) {
-        HostStatus const status = check_strahler_budget(
-            solver, (PGPlayer)player, smaller(k, stats->player[player].k_full),
-            t, false);
+    } else if (ratio) {
+      k = queue->heap[0].k;
+      t = queue->heap[0].t;
+    }
+    size_t const bound[2] = {smaller(k, stats->player[0].k_full),
+                             smaller(k, stats->player[1].k_full)};
+    bool const empty =
+        pruning && failed_frontier_contains(frontier, PG_EVEN, bound[0], t) &&
+        failed_frontier_contains(frontier, PG_ODD, bound[1], t);
+    if (table || empty) {
+      bool over = false;
+      for (size_t p = 0; p < 2; p++) {
+        HostStatus const status =
+            check_strahler_budget(solver, (PGPlayer)p, bound[p], t, false);
         if (status == HOST_FAILED) {
           return false;
         }
-        skip |= status == HOST_OVER_BUDGET;
+        over |= status == HOST_OVER_BUDGET;
       }
-      if (skip) {
+      if (over && table) {
+        SCCProbe *probe = &solver->search->probe;
         if (probe->k == k && probe->t == t) {
           probe->k = 0;
         }
@@ -438,9 +514,12 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
         parameter_table_advance(queue);
         continue;
       }
-    } else if (ratio) {
-      k = queue->heap[0].k;
-      t = queue->heap[0].t;
+      if (empty && !over) {
+        if (!skip_pair(solver, (ParameterPair){.k = k, .t = t})) {
+          return false;
+        }
+        goto advance;
+      }
     }
     if (ratio || table || k != previous_k) {
       AD_TRACE(solver->options->trace, .kind = AD_TRACE_PHASE,
@@ -450,8 +529,8 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
     AD_TRACE(solver->options->trace, .kind = AD_TRACE_PHASE, .name = "t_raised",
              .to = t);
     for (size_t player = 0; player < 2; player++) {
-      size_t const bound = smaller(k, stats->player[player].k_full);
-      HostStatus const status = run_or_skip(solver, (PGPlayer)player, bound, t);
+      HostStatus const status =
+          run_or_skip(solver, (PGPlayer)player, bound[player], t);
       if (status == HOST_FAILED ||
           (status == HOST_OVER_BUDGET && (!ran[0] || !ran[1]))) {
         return false;
@@ -460,6 +539,36 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
         return true;
       }
       ran[player] = true;
+    }
+    if (pruning) {
+      stats->last_pair_skipped = false;
+      ADSearch *search = solver->search;
+      if (solver->options->iter_shave) {
+        search->attempts++;
+      } else {
+        ADFrontierAttempt const attempt = {
+            .k = k,
+            .t = t,
+            .won = {solver->outcome[0].decomposition != nullptr,
+                    solver->outcome[1].decomposition != nullptr}};
+        PUSH_OR(search->fixed_attempts, search->attempts,
+                search->attempt_capacity, attempt, {
+                  solve_error(solver->error,
+                              "failed to record a frontier attempt");
+                  return false;
+                });
+      }
+      for (size_t p = 0; p < 2; p++) {
+        if (!solver->lifted[p]) {
+          solver->search->known_empty_passes++;
+        } else if (solver->outcome[p].decomposition == nullptr) {
+          /* run_strahler built the canonical host at this player's original
+           * height, hence it has the rank-bounded universality property. */
+          failed_frontier_record_empty(frontier, (PGPlayer)p, bound[p], t,
+                                       true);
+          solver->search->certified_empty_passes++;
+        }
+      }
     }
     if (solver->options->symmetric && !run_symmetric(solver)) {
       return false;
@@ -474,15 +583,19 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
     if (solver->options->iter_shave) {
       return true;
     }
+  advance:
     if (table) {
       parameter_table_advance(queue);
     } else if (ratio) {
       parameter_queue_advance(queue);
-    } else if (t < stats->t_full) {
-      t++;
     } else {
-      k++;
-      t = 0;
+      ParameterPair next = {.k = k, .t = t};
+      if (!parameter_lex_advance(&next, maximum, stats->t_full,
+                                 solver->options->skip_chain)) {
+        break;
+      }
+      k = next.k;
+      t = next.t;
     }
   }
   if (table && queue->table_budget_skipped) {
@@ -593,6 +706,9 @@ solve_once(PGGame const *game, PGSet const *domain, PGSet const *host_domain,
   if (game == nullptr || domain == nullptr || options == nullptr ||
       result == nullptr || domain->bit_count != game->vertex_count ||
       options->mode > AD_LIFT_HOST_TREE ||
+      (options->failed_frontier &&
+       (options->symmetric ||
+        !(options->lexicographic || options->table || options->ratio))) ||
       (options->monotone_table && !options->table) ||
       (options->scc_probe && (options->symmetric || !options->skip_chain ||
                               !options->monotone_table)) ||
@@ -843,10 +959,11 @@ parameter_scc_probe(ADSearch *search, PGGame const *game, PGSet const *domain) {
       }
       goto cleanup;
     }
-    if (((options->ratio && queue->count == 0) ||
+    if (((options->failed_frontier && current.vertices != 0) ||
+         (options->ratio && queue->count == 0) ||
          (options->table && !queue->ordered_valid)) &&
         current.player[0].k == 0) {
-      /* A pass that only skips oversized hosts did no lifting. Keep the
+      /* Only oversized or certified-empty candidates remained. Keep the
        * parameters and accumulated work from the last real attempt. */
       if (stats->iterations == 0) {
         *stats = current;
@@ -917,6 +1034,12 @@ parameter_scc_probe(ADSearch *search, PGGame const *game, PGSet const *domain) {
         .t = options->mode == AD_LIFT_HOST_ADAPTIVE ? stats->player[0].t
                                                     : SIZE_MAX,
     };
+    if (options->lexicographic && progress) {
+      /* run_exhaustive may have passed several certified-empty candidates.
+       * Repeat the host which actually produced this shave. */
+      round_options.start_k = shave->k;
+      round_options.t = shave->t;
+    }
     *result = (ADResult){0};
     for (size_t player = 0; player < 2; player++) {
       if (!pg_attractor(game, &remaining, &shave->certified.region[player],
@@ -942,6 +1065,9 @@ parameter_scc_probe(ADSearch *search, PGGame const *game, PGSet const *domain) {
              .vertices = &remaining);
     if (options->trace != nullptr && options->trace->failed) {
       goto cleanup;
+    }
+    if (options->failed_frontier && progress) {
+      failed_frontier_reset(&search->frontier);
     }
     bool const adaptive = options->mode == AD_LIFT_HOST_ADAPTIVE;
     bool exhausted = false;
@@ -1014,7 +1140,20 @@ bool ad_lift_solve(PGGame const *game, PGSet const *domain,
       solve_with_options(game, domain, options, &search, result, stats, error);
   if (success && stats != nullptr) {
     stats->probe = search.probe;
+    stats->certified_empty_passes = search.certified_empty_passes;
+    stats->known_empty_passes = search.known_empty_passes;
   }
+  if (success) {
+    result->frontier_skips = search.skips;
+    result->frontier_skip_count = search.skip_count;
+    result->frontier_attempts = search.fixed_attempts;
+    result->frontier_attempt_count =
+        search.fixed_attempts ? search.attempts : 0;
+  } else {
+    free(search.skips);
+    free(search.fixed_attempts);
+  }
+  failed_frontier_destroy(&search.frontier);
   parameter_queue_destroy(&search.queue);
   if (trace != nullptr) {
     if (--trace->nesting == 0 && success) {

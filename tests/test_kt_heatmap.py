@@ -832,3 +832,44 @@ def test_historical_completion_consistency(tmp_path):
         kt.append(stream, dict(row, game='other', final_pair=[6, 23]))
     with pytest.raises(ValueError, match='Invalid final pair'):
         maps.read_recording(path, 'keiren')
+
+
+@native
+def test_frontier_skip_journal(tmp_path):
+    name = 'lifting-skip-chain-scc-frontier+iter'
+    binary, *flags = kt.commands([name])[name]
+    command = [BUILD / binary, *flags, '--tree-k=2']
+    source = ROOT / 'tests/games/shave_strahler_three.pg'
+    measurement = kt.solve(name, command, source, tmp_path, 5, 17, lambda: None, 1 << 20)
+    assert measurement['outcome'] == 'partial'
+    assert measurement['pairs_used'] == [(1, 0), (2, 2), (2, 3), (2, 4)]
+    assert measurement['frontier_skips'] == [{'after': 2, 'pair': [2, 1]}]
+    row = dict(measurement, game=GAME, backend=name, attempt=1, pg_sha256='a' * 64)
+    header = HEADER | dict(commands={name: list(map(str, command))})
+    with (tmp_path / 'journal').open('a+b') as stream:
+        state, runs = kt.resume(stream, header)
+        kt.record(stream, state, runs, dict(type='game', game=GAME, attempt=1, pg_sha256=row['pg_sha256'],
+                                            preparation='ready', vertices=17, reference={'start_winner': 'even'}))
+        kt.record(stream, state, runs, row, command)
+        _, resumed = kt.resume(stream, header)
+    restored = resumed[name][GAME]
+    assert restored['frontier_skips'] == row['frontier_skips']
+    assert [2, 1] not in restored['pairs_used']
+    for skips in ([], [{'after': 0, 'pair': [2, 1]}], [{'after': 2, 'pair': [2, 0]}],
+                  [{'after': 3, 'pair': [2, 1]}]):
+        with pytest.raises(ValueError, match='Invalid round history'):
+            maps.check_measurement(dict(row, frontier_skips=skips), 17, 4, command)
+
+    forged = dict(row, pairs_used=[(1, 0), (2, 3), (2, 4)],
+                  frontier_attempts=[a for a in row['frontier_attempts'] if a[:2] != [2, 2]],
+                  frontier_skips=[{'after': 1, 'pair': [2, 2]}, {'after': 1, 'pair': [2, 1]}])
+    with pytest.raises(ValueError, match='uncertified frontier skip'):
+        maps.check_measurement(forged, 17, 4, command)
+
+    stats = tmp_path / 'forged.stats'
+    stats.write_text('scc-rank: r=3 probe=(2,2)\n'
+                     'lifting: vertices=17 t_full=4 result=partial height=3 odd_height=3\n'
+                     'iter-shave: round=1 k=1 t=0 shaved=0 even=0 odd=0\n'
+                     'failed-frontier: skipped k=2 t=2 after=1\n')
+    with pytest.raises(ValueError, match='uncertified frontier skip'):
+        kt.stats_summary(name, stats, 'timeout', 17, command)

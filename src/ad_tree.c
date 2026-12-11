@@ -114,6 +114,8 @@ void ad_result_destroy(ADResult *result) {
     pg_set_destroy(&shave->attracted[1]);
   }
   free(result->shaves);
+  free(result->frontier_skips);
+  free(result->frontier_attempts);
   *result = (ADResult){0};
 }
 

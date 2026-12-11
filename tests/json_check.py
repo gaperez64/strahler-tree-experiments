@@ -1,5 +1,11 @@
 """Dependency-free checker for the three tree document schemas in developing.md."""
 
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'python'))
+from strahler._frontier import check_skips
+
 
 def natural(value):
     assert type(value) is int and value >= 0, value
@@ -81,6 +87,39 @@ def metrics(value):
         metrics(shave)
 
 
+def frontier_history(value, options):
+    skips, rounds = value['frontier_skips'], value['round_pairs']
+    assert isinstance(skips, list)
+    for skip in skips:
+        assert set(skip) == {'pair', 'after'}
+        pair(skip['pair'], natural)
+        natural(skip['after'])
+    shaving = '--iter-shave' in options
+    if shaving:
+        assert 'frontier_attempts' not in value
+        results = [s['certified'] for s in value['shaves']]
+        if len(results) < len(rounds):
+            results.append(value)
+        assert len(results) == len(rounds)
+        attempts = [(*host, *map(bool, r['regions'])) for host, r in zip(rounds, results)]
+    else:
+        attempts = value.get('frontier_attempts', [])
+        assert isinstance(attempts, list)
+    if not (attempts or skips):
+        return
+    n = value['game']['vertices'] - sum(map(len, value['initial_won']))
+    heights = [p['H'] for p in value['parameters']]
+    try:
+        check_skips(attempts, skips, heights, n.bit_length() - 1, options, shaving=shaving)
+    except ValueError as error:
+        raise AssertionError(str(error)) from error
+    terminal_skip = skips and skips[-1]['after'] == len(attempts)
+    assert not (terminal_skip and value['complete'])
+    if not shaving:
+        terminal = skips[-1]['pair'] if terminal_skip else attempts[-1][:2]
+        assert rounds == [terminal]
+
+
 def document(value):
     assert isinstance(value, dict)
     assert list(value)[:4] == ['schema', 'version', 'algorithm', 'options']
@@ -95,6 +134,14 @@ def document(value):
     if value['schema'] == 'strahler-decomp/1':
         fields = ['game', 'initial_won', 'complete', 'regions', 'unresolved', 'trees',
                   'shaves', 'metrics', 'parameters', 'budget_exhausted']
+        options = value['options']
+        if '--' in options:
+            options = options[:options.index('--')]
+        if '--failed-frontier' in options:
+            if 'frontier_attempts' in value:
+                fields.insert(-1, 'frontier_attempts')
+            fields.insert(-1, 'frontier_skips')
+            frontier_history(value, options)
         if 'round_pairs' in value:
             fields.insert(-1, 'round_pairs')
             assert isinstance(value['round_pairs'], list)

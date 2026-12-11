@@ -61,6 +61,9 @@ typedef struct {
    * hosts. */
   bool skip_chain;
   bool scc_probe;
+  /* Skip pairs certified empty on both effective hosts in explicit AD searches.
+   */
+  bool failed_frontier;
   /* ADAPTIVE: Oink integer-ratio order, starting at (1,1), skipping t=0. */
   bool ratio;
   /* ADAPTIVE: size-ordered small hosts, followed by the ratio fallback. */
@@ -121,6 +124,10 @@ typedef struct {
   bool budget_exhausted;
   /* Stabilized attempts with iter_shave, including a final empty verdict. */
   size_t iterations;
+  size_t certified_empty_passes;
+  size_t known_empty_passes;
+  bool last_pair_skipped; /* Non-shaving search ended with two certified
+                             empties. */
   SCCProbe probe;
 } ADLiftSolveStats;
 

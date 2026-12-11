@@ -2,6 +2,8 @@
 
 from collections import deque
 
+from ._frontier import FailedFrontier
+
 
 def vertices(node, side=True):
     if node is None:
@@ -11,6 +13,47 @@ def vertices(node, side=True):
             set().union(*(vertices(c) for c in node['children'])))
 
 
+class _FrontierReplay:
+    """Check each skipped host against completed passes on the current residual."""
+
+    def __init__(self, command):
+        self.command = command
+        self.frontier = None
+        self.heights = [0, 0]
+        self.empty = [None, None]
+        self.reused = [False, False]
+        self.k = self.t = self.t_full = self.residual_size = 0
+
+    def phase(self, event, levels):
+        phase = event['phase']
+        player = event['player']
+        if phase == 'preprocessed':
+            self.residual_size = len(event['vertices'])
+            self.t_full = self.residual_size.bit_length() - 1
+            self.frontier = FailedFrontier(self.heights, self.t_full, self.command)
+        elif phase == 'k_raised':
+            self.k = event['value']
+        elif phase == 't_raised':
+            self.t = event['value']
+            self.reused = [False, False]
+            self.empty = [None, None]
+        elif phase == 'known_empty':
+            self.reused[player] = True
+        elif phase == 'dominion_certified':
+            self.heights[player] = (levels[player][()] - player) // 2 + 1
+            self.empty[player] = not self.reused[player] and not event['vertices']
+            if player == 1:
+                assert self.empty[0] is not None and self.frontier.fits(self.k, self.t), event
+                for p in (0, 1):
+                    if self.empty[p]:
+                        self.frontier.record(p, self.k, self.t)
+        elif phase == 'shave_applied' and self.residual_size != len(event['vertices']):
+            self.residual_size = len(event['vertices'])
+            self.frontier.reset()
+        elif phase == 'frontier_skipped':
+            assert self.frontier.contains(*event['round_pair']), event
+
+
 class Replay:
     def __init__(self):
         self.nodes = [{}, {}]
@@ -18,6 +61,8 @@ class Replay:
         self.levels = [{}, {}]
         self.shaves = []
         self.scc_probe = False
+        self.frontier = None
+        self.frontier_skips = []
         # Two raises describe an SCC round. A third suffices to detect extras.
         self.round_parameters = deque(maxlen=3)
         self.step = 0
@@ -80,6 +125,8 @@ class Replay:
             for option in event.get('options', ()):
                 if option == '--':
                     break
+                if option == '--failed-frontier':
+                    self.frontier = _FrontierReplay(event['options'])
                 if option.startswith('--search='):
                     self.scc_probe = option == '--search=skip-chain-scc'
             return
@@ -88,8 +135,17 @@ class Replay:
         player = event.get('player', 0)
         path = tuple(event.get('path', ()))
         if kind == 'phase':
+            if self.frontier is not None:
+                self.frontier.phase(event, self.levels)
             if event['phase'] in ('k_raised', 't_raised'):
                 self.round_parameters.append((event['phase'], event['value']))
+            elif event['phase'] == 'frontier_skipped':
+                assert self.frontier is not None, event
+                self.frontier_skips.append(tuple(event['round_pair']))
+                self.round_parameters.clear()
+                self.nodes = [{}, {}]
+                self.labels = [None, None]
+                self.levels = [{}, {}]
             elif event['phase'] == 'iteration_done':
                 assert not self.scc_probe or 'round_pair' in event, event
                 if 'round_pair' in event:

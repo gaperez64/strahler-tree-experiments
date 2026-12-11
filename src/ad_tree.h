@@ -34,6 +34,18 @@ typedef enum {
 
 typedef struct ADShaveRound ADShaveRound;
 
+typedef struct {
+  size_t k, t;
+  /* Number of completed (unskipped) pair attempts preceding this skip. */
+  size_t after;
+} ADFrontierSkip;
+
+/* A fixed-residual search has no shave records to replay its attempts. */
+typedef struct {
+  size_t k, t;
+  bool won[2];
+} ADFrontierAttempt;
+
 /* region[p] is the final dominion in the remaining game (after preprocessing
  * and earlier shaving rounds), decomposed by decomposition[p].
  * Earlier certified dominions and their attracted winners are in shaves. */
@@ -44,6 +56,10 @@ typedef struct {
   ADResultKind kind;
   size_t shave_count;
   ADShaveRound *shaves;
+  size_t frontier_skip_count;
+  ADFrontierSkip *frontier_skips;
+  size_t frontier_attempt_count;
+  ADFrontierAttempt *frontier_attempts;
 } ADResult;
 
 struct ADShaveRound {

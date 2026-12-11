@@ -1609,7 +1609,7 @@ if python_option.enabled()
   python_module = import('python').find_installation(pure : true)
   python_module.install_sources(
     'python/strahler/__init__.py', 'python/strahler/_native.py',
-    'python/strahler/_replay.py', 'python/strahler/_widget_state.py',
+    'python/strahler/_frontier.py', 'python/strahler/_replay.py', 'python/strahler/_widget_state.py',
     'python/strahler/widgets.py', subdir : 'strahler',
     install_tag : 'python-runtime')
 endif
@@ -1666,7 +1666,7 @@ if python_option.enabled()
   foreach slow : [false, true]
     test(slow ? 'test_python_slow' : 'test_python', python_module,
       args : ['-m', 'pytest', files('tests/test_python.py'), files('tests/test_lexicographic.py'), files('tests/test_family_benchmarks.py'),
-        files('tests/test_kt_heatmap.py'), files('tests/test_trace.py'), '-q', '-rs',
+        files('tests/test_kt_heatmap.py'), files('tests/test_failed_frontier.py'), files('tests/test_trace.py'), '-q', '-rs',
         '-m', slow ? 'slow' : 'not slow', '--durations=12'],
       env : python_test_env, suite : slow ? ['python', 'slow'] : ['python'],
       timeout : slow ? 7200 : 600,
@@ -1682,6 +1682,10 @@ test('test_strpm_simd', test_strpm_simd_exe)
 
 test_parameter_order_exe = executable('test_parameter_order', 'tests/test_parameter_order.c', dependencies : stree_dep, c_args : ['-UNDEBUG'])
 test('test_parameter_order', test_parameter_order_exe)
+
+test_failed_frontier_exe = executable('test_failed_frontier', 'tests/test_failed_frontier.c',
+  dependencies : [stree_dep, ordered_tree_dep], c_args : ['-UNDEBUG'])
+test('test_failed_frontier', test_failed_frontier_exe)
 test('host_order_generated', python, args : [files('scripts/gen_host_order.py'), genstree, '--check'], workdir : meson.project_source_root(), depends : genstree)
 test_seeded_passes = executable('test_seeded_passes', 'tests/test_seeded_passes.c',
   dependencies : [ad_lift_dep, pm_tree_dot_dep], c_args : ['-UNDEBUG', '-D_POSIX_C_SOURCE=200809L'])

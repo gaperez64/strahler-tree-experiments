@@ -7,7 +7,8 @@ import csv
 import json
 import sys
 
-from family_pair_plan import host_size, table_schedule
+from _frontier import ad_host_caps, check_skips, host_fits
+from family_pair_plan import table_schedule
 
 # In the notebook ZIP gen_host_order.py sits alongside this module.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
@@ -22,6 +23,8 @@ SKIP_CHAIN = {f'{backend}-{order}+iter': order for order in ('skip-chain', 'skip
               for backend in ('lifting', 'pm-strahler')}
 SKIP_CHAIN['lifting-sym-skip-chain-tab+iter'] = 'skip-chain-tab'
 SKIP_CHAIN['lifting-skip-chain-scc+iter'] = 'skip-chain-scc'
+FRONTIER = {f'lifting-{order}-frontier+iter': order for order in ('skip-chain-scc', 'skip-chain-tab')}
+SKIP_CHAIN.update(FRONTIER)
 # Lexicographic order runs one pass per pair: k-major, t from 0 up to t_max.
 LEXICOGRAPHIC = ('pm-strahler-lexicographic', 'lifting-sym-lexicographic', 'lifting-sym-lexicographic+iter')
 EXTRA = ('lifting-adaptive', *LEXICOGRAPHIC)
@@ -31,6 +34,7 @@ LABELS = {'lifting': 'AD', 'pm-strahler': 'PM', 'lifting-adaptive+iter': 'AD ada
           'pm-strahler-adaptive+iter': 'PM adaptive + iter',
           **{name: f'{"PM" if name.startswith("pm-") else "AD"} {order} + iter'
              for name, order in SKIP_CHAIN.items()},
+          **{name: f'AD {order} + frontier + iter' for name, order in FRONTIER.items()},
           'lifting-adaptive': 'AD adaptive', 'pm-strahler-lexicographic': 'PM lexicographic',
           'lifting-sym-skip-chain-tab+iter': 'AD-sym skip-chain-tab + iter',
           'lifting-sym-lexicographic': 'AD-sym lexicographic',
@@ -82,19 +86,6 @@ def lexicographic_order(k, t, t_max):
     return [(a, b) for a in range(1, k + 1) for b in range((t if a == k else t_max) + 1)]
 
 
-def ad_host_caps(command):
-    options = dict(arg.split('=', 1) for arg in map(str, command) if '=' in arg)
-    k_cap = int(options.get('--tree-k', sys.maxsize))
-    leaves = int(options.get('--max-host-leaves', 1_000_000))
-    # SIZE_MAX disables the leaf check. Other limits reject saturated unsigned counts.
-    return k_cap, None if leaves == 2 * sys.maxsize + 1 else min(leaves, 2**32 - 2)
-
-
-def host_fits(pair, height, leaf_limit):
-    # The taller AD host contains the shorter player's host with its clamped k.
-    return leaf_limit is None or host_size(*pair, height, nodes=False) <= leaf_limit
-
-
 def valid_scc_probe(probe, ranks, height, t_max, k_cap, leaf_limit):
     if (not isinstance(probe, (list, tuple)) or len(probe) != 2 or
             any(type(n) is not int or n < 1 for n in probe)):
@@ -107,7 +98,57 @@ def valid_scc_probe(probe, ranks, height, t_max, k_cap, leaf_limit):
             and host_fits(probe, height, leaf_limit))
 
 
-def check_table_history(row, height, t_max, command=()):
+def scheduled_pairs(row, history, command, height=None, odd_height=None, t_max=None):
+    """Insert certified skips between distinct attempted pairs, in selection order."""
+    skips = row.get('frontier_skips', [])
+    if not isinstance(skips, list) or (skips and '--failed-frontier' not in command
+                                       and row['backend'] not in FRONTIER):
+        raise ValueError('Invalid round history: unexpected frontier skips')
+    visits = []
+    pos = 0
+    for skip in skips:
+        if not isinstance(skip, dict):
+            raise ValueError('Invalid round history: malformed frontier skip')
+        after, pair = skip.get('after'), skip.get('pair')
+        if (type(after) is not int or not max(1, pos) <= after <= len(history)
+                or not isinstance(pair, (list, tuple)) or len(pair) != 2
+                or any(type(n) is not int for n in pair)):
+            raise ValueError('Invalid round history: invalid frontier skip position or pair')
+        visits.extend(history[pos:after])
+        visits.append(tuple(pair))
+        pos = after
+    if skips:
+        if odd_height is None and row.get('parameters'):
+            odd_height = row['parameters']['odd']['H']
+        if height is None or odd_height not in (height, height - 1) or odd_height < 1:
+            raise ValueError('Invalid round history: missing or invalid frontier heights')
+        attempts = row.get('frontier_attempts')
+        if attempts is None and row.get('won') == [0, 0]:
+            attempts = [(*pair, False, False) for pair in history]
+        if not isinstance(attempts, list) or not attempts or t_max is None:
+            raise ValueError('Invalid round history: missing frontier evidence')
+        pairs, ends = [], []
+        previous = None
+        for i, attempt in enumerate(attempts, 1):
+            if not isinstance(attempt, (list, tuple)) or len(attempt) != 4:
+                raise ValueError('Invalid round history: invalid frontier attempt')
+            k, t, even, odd = attempt
+            if previous is not None and (((k, t) == previous) != productive):
+                raise ValueError('Invalid round history: invalid shaving repeat')
+            if (k, t) != previous:
+                pairs.append((k, t))
+                ends.append(i)
+            else:
+                ends[-1] = i
+            previous, productive = (k, t), even or odd
+        if pairs != history:
+            raise ValueError('Invalid round history: frontier attempts differ from pairs used')
+        positioned = [dict(skip, after=ends[skip['after'] - 1]) for skip in skips]
+        check_skips(attempts, positioned, (height, odd_height), t_max, command, shaving=True)
+    return visits + history[pos:]
+
+
+def check_table_history(row, height, t_max, command=(), *, odd_height=None):
     history = row.get('pairs_used')
     finished = row.get('outcome', 'complete') in ('complete', 'partial')
     error = f'Invalid round history for {row["game"]}, {row["backend"]}'
@@ -116,7 +157,7 @@ def check_table_history(row, height, t_max, command=()):
     if history is None and not finished:
         history = []
     if leaf_limit == 0:
-        if history != [] or row.get('scc_probe') is not None or row.get('outcome') == 'complete':
+        if history != [] or row.get('frontier_skips') or row.get('scc_probe') is not None or row.get('outcome') == 'complete':
             raise ValueError(error)
         return
     if not isinstance(history, list) or (finished and not history):
@@ -124,7 +165,7 @@ def check_table_history(row, height, t_max, command=()):
     if any(not isinstance(p, (list, tuple)) or len(p) != 2 or
            any(type(n) is not int for n in p) for p in history):
         raise ValueError(error)
-    history = list(map(tuple, history))
+    history = scheduled_pairs(row, list(map(tuple, history)), command, height, odd_height, t_max)
     probe = row.get('scc_probe')
     if history and SKIP_CHAIN[row['backend']] == 'skip-chain-scc' and 'scc_probe' not in row:
         raise ValueError(f'{error}: missing SCC probe report')
@@ -191,7 +232,9 @@ def check_completion(row, vertices, compact_maximum=None, command=()):
         if not isinstance(history, list) or not history:
             raise ValueError(f'Invalid round history for {row["game"]}, {name}')
         if SKIP_CHAIN.get(name) in ('skip-chain-tab', 'skip-chain-scc'):
-            check_table_history(row, max(even_height, odd_height) + int(pm), t_max, command)
+            check_table_history(row, max(even_height, odd_height) + int(pm), t_max, command, odd_height=odd_height)
+            if row.get('frontier_skips') and row['frontier_skips'][-1]['after'] == len(history):
+                raise ValueError('Invalid round history: complete run ends in a skip')
             if tuple(history[-1]) != (k, t):
                 raise ValueError(f'Invalid round history endpoint for {row["game"]}, {name}')
             return
@@ -201,6 +244,8 @@ def check_completion(row, vertices, compact_maximum=None, command=()):
         else:
             height = max(even_height, odd_height)
             order = [(min(height, b + 1), b) for b in range(t + 1)]
+        if 'frontier_skips' in row:
+            history = scheduled_pairs(row, list(map(tuple, history)), command, even_height, odd_height, t_max)
         if len(history) != len(order) or order[-1] != (k, t):
             raise ValueError(f'Invalid round history length for {row["game"]}, {name}')
         for visited, expected in zip(history, order):
@@ -212,23 +257,38 @@ def check_completion(row, vertices, compact_maximum=None, command=()):
 
 
 def check_measurement(row, vertices, maximum, command=()):
+    if row.get('frontier_skips') and (row['backend'] not in SKIP_CHAIN or
+                                      not row['backend'].startswith('lifting-skip-chain')):
+        raise ValueError('Invalid round history: unexpected frontier skips')
     if row['outcome'] == 'complete':
         check_completion(row, vertices, maximum, command)
-    elif SKIP_CHAIN.get(row['backend']) == 'skip-chain-scc':
+    elif SKIP_CHAIN.get(row['backend']) == 'skip-chain-scc' or row['backend'] in FRONTIER or row.get('frontier_skips'):
         height = (maximum + 1) // 2 + 1 if maximum is not None else None
-        if height is None and row.get('parameters'):
-            height = row['parameters']['even']['H']
+        parameters = row.get('parameters')
+        odd = maximum // 2 + 1 if maximum is not None else None
+        if parameters:
+            player_heights = tuple(parameters[p]['H'] for p in ('even', 'odd'))
+            if height is not None and player_heights != (height, odd):
+                raise ValueError(f'Invalid player heights for {row["game"]}')
+            height, odd = player_heights
         t_max = vertices.bit_length() - 1 if vertices is not None else None
         if 'schedule_bounds' in row:
             bounds = row['schedule_bounds']
-            if (not isinstance(bounds, list) or len(bounds) != 2 or
+            if (not isinstance(bounds, list) or len(bounds) not in (2, 3) or
                     any(type(n) is not int for n in bounds) or
                     bounds[0] < 1 or not 0 <= bounds[1] < 64 or
+                    (len(bounds) == 3 and (not 1 <= bounds[2] <= bounds[0] <= bounds[2] + 1 or
+                                           (odd is not None and odd != bounds[2]))) or
                     (height is not None and height != bounds[0]) or
                     (t_max is not None and t_max != bounds[1])):
                 raise ValueError(f'Invalid schedule bounds for {row["game"]}')
-            height, t_max = bounds
-        check_table_history(row, height, t_max, command)
+            height, t_max = bounds[:2]
+            if len(bounds) == 3:
+                odd = bounds[2]
+        if SKIP_CHAIN.get(row['backend']) in ('skip-chain-scc', 'skip-chain-tab'):
+            check_table_history(row, height, t_max, command, odd_height=odd)
+        else:
+            scheduled_pairs(row, list(map(tuple, row.get('pairs_used') or [])), command, height, odd, t_max)
     history = row.get('pairs_used')
     if (row['outcome'] in ('partial', 'timeout') and row.get('parameters') is not None
             and (history is not None or row['backend'].endswith('+iter'))):
@@ -285,10 +345,12 @@ def apply_record(checkpoints, runs, row, command=()):
                           'detail', 'peak_rss_mib', 'returncode', 'final_pair', 'parameters',
                           'pairs_used', 'start_winner', 'won'}
     scc = SKIP_CHAIN.get(row['backend']) == 'skip-chain-scc'
+    if row['backend'] in FRONTIER or '--failed-frontier' in command:
+        measurement_fields.update(('frontier_skips', 'frontier_attempts'))
     if scc:
         measurement_fields.add('scc_probe')
-        if row['outcome'] != 'complete':
-            measurement_fields.add('schedule_bounds')
+    if (scc or row['backend'] in FRONTIER or '--failed-frontier' in command) and row['outcome'] != 'complete':
+        measurement_fields.add('schedule_bounds')
     if extra := row.keys() - measurement_fields:
         raise ValueError(f'Unexpected backend fields for {game}: {sorted(extra)}')
     rows = runs[row['backend']]

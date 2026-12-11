@@ -55,6 +55,8 @@ static void usage(FILE *out, char *argv[]) {
           "  --algorithm=lifting|zielonka|zielonka-sym|lifting-sym\n"
           "                                              default: lifting\n"
           "  --initial-shave=loops,wcwc,single|all|none  default: none\n"
+          "  --failed-frontier                           Skip certified-empty "
+          "pairs in non-symmetric AD --search.\n"
           "  --iter-shave                                Remove dominions "
           "between lifts (default: off)\n"
           "  --compress                                  Merge same-parity "
@@ -249,36 +251,61 @@ static void write_lifting_stats(CLIIO *io, ADLiftSolveStats const *stats,
   }
   fprintf(io->err, "%s: vertices=%zu t_full=%zu result=%s", name,
           stats->vertices, stats->t_full, result_kind(result));
-  if (options->scc_probe) {
+  if (options->scc_probe || options->failed_frontier) {
     /* A timeout can cut off the player summaries after the round history. */
     fprintf(io->err, " height=%zu", stats->player[PG_EVEN].height);
   }
+  if (stats->last_pair_skipped) {
+    fputs(" terminal=frontier_skipped", io->err);
+  }
+  if (options->failed_frontier && options->iter_shave) {
+    fprintf(io->err, " odd_height=%zu", stats->player[PG_ODD].height);
+  }
   fputc('\n', io->err);
+  if (options->failed_frontier) {
+    fprintf(io->err,
+            "failed-frontier: certified_empty_passes=%zu "
+            "frontier_skipped_pairs=%zu frontier_skipped_player_passes=%zu "
+            "known_empty_passes=%zu\n",
+            stats->certified_empty_passes, result->frontier_skip_count,
+            2 * result->frontier_skip_count, stats->known_empty_passes);
+  }
   if (options->iter_shave) {
     fprintf(io->err, "iter-shave: rounds=%zu\n", stats->iterations);
-    for (size_t round = 0; round < stats->iterations; round++) {
-      size_t even = pg_set_count(&result->region[0]);
-      size_t odd = pg_set_count(&result->region[1]);
-      size_t t = stats->player[0].t;
-      size_t k = stats->player[0].k > stats->player[1].k ? stats->player[0].k
-                                                         : stats->player[1].k;
-      if (round < result->shave_count) {
-        ADShaveRound const *shave = result->shaves + round;
-        even = pg_set_count(&shave->attracted[0]);
-        odd = pg_set_count(&shave->attracted[1]);
-        t = shave->t;
-        k = shave->k;
-      }
-      fprintf(io->err, "iter-shave: round=%zu", round + 1);
-      if (options->skip_chain || options->ratio || options->table ||
-          options->start_k != 0) {
-        fprintf(io->err, " k=%zu", k);
-      }
-      if (options->mode == AD_LIFT_HOST_ADAPTIVE) {
-        fprintf(io->err, " t=%zu", t);
-      }
-      fprintf(io->err, " shaved=%zu even=%zu odd=%zu\n", even + odd, even, odd);
+  }
+  size_t skip_index = 0;
+  for (size_t round = 0;; round++) {
+    while (skip_index < result->frontier_skip_count &&
+           (!options->iter_shave ||
+            result->frontier_skips[skip_index].after == round)) {
+      ADFrontierSkip const skip = result->frontier_skips[skip_index++];
+      fprintf(io->err, "failed-frontier: skipped k=%zu t=%zu after=%zu\n",
+              skip.k, skip.t, skip.after);
     }
+    if (!options->iter_shave || round == stats->iterations) {
+      break;
+    }
+    size_t even = pg_set_count(&result->region[0]);
+    size_t odd = pg_set_count(&result->region[1]);
+    size_t t = stats->player[0].t;
+    size_t k = stats->player[0].k > stats->player[1].k ? stats->player[0].k
+                                                       : stats->player[1].k;
+    if (round < result->shave_count) {
+      ADShaveRound const *shave = result->shaves + round;
+      even = pg_set_count(&shave->attracted[0]);
+      odd = pg_set_count(&shave->attracted[1]);
+      t = shave->t;
+      k = shave->k;
+    }
+    fprintf(io->err, "iter-shave: round=%zu", round + 1);
+    if (options->failed_frontier || options->skip_chain || options->ratio ||
+        options->table || options->start_k != 0) {
+      fprintf(io->err, " k=%zu", k);
+    }
+    if (options->mode == AD_LIFT_HOST_ADAPTIVE) {
+      fprintf(io->err, " t=%zu", t);
+    }
+    fprintf(io->err, " shaved=%zu even=%zu odd=%zu\n", even + odd, even, odd);
   }
   if (options->symmetric) {
     ADSymStats const *counts = &stats->symmetric;
@@ -371,6 +398,7 @@ int pg2adot_command(int argc, char *argv[], CLIIO *io) {
     OPTION_SHAVE,
     OPTION_COMPRESS,
     OPTION_ITER_SHAVE,
+    OPTION_FAILED_FRONTIER,
     OPTION_TRACE,
     OPTION_TRACE_LIMIT,
   };
@@ -399,6 +427,7 @@ int pg2adot_command(int argc, char *argv[], CLIIO *io) {
       {"stats", no_argument, nullptr, OPTION_STATS},
       {"initial-shave", required_argument, nullptr, OPTION_SHAVE},
       {"compress", no_argument, nullptr, OPTION_COMPRESS},
+      {"failed-frontier", no_argument, nullptr, OPTION_FAILED_FRONTIER},
       {"iter-shave", no_argument, nullptr, OPTION_ITER_SHAVE},
       {nullptr, 0, nullptr, 0},
   };
@@ -611,6 +640,9 @@ int pg2adot_command(int argc, char *argv[], CLIIO *io) {
         return cli_error_to(io->err, argv[0], "Invalid preprocessing option");
       }
       break;
+    case OPTION_FAILED_FRONTIER:
+      lift_options.failed_frontier = true;
+      break;
     case OPTION_ITER_SHAVE:
       lift_options.iter_shave = true;
       break;
@@ -642,6 +674,12 @@ int pg2adot_command(int argc, char *argv[], CLIIO *io) {
   }
   static char const *const names[] = {"lifting", "zielonka", "zielonka-sym",
                                       "lifting-sym"};
+  if (lift_options.failed_frontier &&
+      (algorithm != ALGORITHM_LIFTING || search == nullptr)) {
+    return cli_error_to(
+        io->err, argv[0],
+        "--failed-frontier requires non-symmetric lifting with --search");
+  }
   if (lift_options.scc_probe && algorithm == ALGORITHM_LIFTING_SYM) {
     return cli_error_to(io->err, argv[0],
                         "skip-chain-scc requires non-symmetric lifting");
@@ -1050,7 +1088,25 @@ int pg2adot_command(int argc, char *argv[], CLIIO *io) {
         }
         fputc('}', io->out);
       }
-      if (lift_options.skip_chain || lift_options.ratio || lift_options.table ||
+      if (lift_options.failed_frontier) {
+        if (!lift_options.iter_shave) {
+          fputs("],\"frontier_attempts\":[", io->out);
+          for (size_t i = 0; i < result.frontier_attempt_count; i++) {
+            ADFrontierAttempt const attempt = result.frontier_attempts[i];
+            fprintf(io->out, "%s[%zu,%zu,%s,%s]", i == 0 ? "" : ",", attempt.k,
+                    attempt.t, attempt.won[0] ? "true" : "false",
+                    attempt.won[1] ? "true" : "false");
+          }
+        }
+        fputs("],\"frontier_skips\":[", io->out);
+        for (size_t i = 0; i < result.frontier_skip_count; i++) {
+          ADFrontierSkip const skip = result.frontier_skips[i];
+          fprintf(io->out, "%s{\"pair\":[%zu,%zu],\"after\":%zu}",
+                  i == 0 ? "" : ",", skip.k, skip.t, skip.after);
+        }
+      }
+      if (lift_options.failed_frontier || lift_options.skip_chain ||
+          lift_options.ratio || lift_options.table ||
           lift_options.start_k != 0) {
         fputs("],\"round_pairs\":[", io->out);
         for (size_t round = 0; round < result.shave_count; round++) {

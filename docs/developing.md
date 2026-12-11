@@ -480,6 +480,15 @@ standard input. The default algorithm is attractor-decomposition lifting.
   or `null` if no probe ran. An incomplete stats stream can also supply
   `schedule_bounds` as `[height, t_full]` for checking its recorded rounds.
   [Rank calculation](incremental-t.md#scc-rank-probe).
+- `--failed-frontier` enables whole-pair skipping for non-symmetric AD with
+  an explicit search order. Stats and traces identify certified skips. The
+  heat-map backends `lifting-skip-chain-scc-frontier+iter` and
+  `lifting-skip-chain-tab-frontier+iter` keep actual attempts in `pairs_used`.
+  Each journal entry in `frontier_skips` gives the skipped pair and the number
+  of distinct attempted pairs preceding it. Rows with skips retain each
+  completed `frontier_attempts` entry as `[k, t, even_won_any, odd_won_any]`,
+  including productive repeats. Frontier stats include Odd's height as the
+  third `schedule_bounds` entry for incomplete reports. [Proof and scope](failed-frontier.md).
 - `--kary=A` lifts in the full `A`-ary tree with each player's full height
   `H`, which is not bounded by a Strahler number. The result may be partial;
   it is complete when `A` is at least the number of vertices.
@@ -862,8 +871,15 @@ Following the common header and `game`, the document contains, in order:
 - `parameters: [even, odd]`: final host bounds from the same solver statistics
   as `--stats`: `H,K,t` for Strahler hosts, `H,arity` for k-ary hosts, and `H`
   for file hosts. Empty remaining games and recursive solvers have empty objects.
-- `round_pairs`: the final selected pair without shaving, or each shaving
-  round's pair; present with ratio/table search or an explicit lexicographic `start_k`.
+- `frontier_skips` appears with `--failed-frontier`. Each entry records
+  `pair` and `after`, the number of completed pair attempts preceding the skip.
+  Without shaving, `frontier_attempts` records `[k, t, even_won_any, odd_won_any]`
+  for each completed attempt. With shaving, the round pairs and certified
+  regions supply these outcomes.
+- `round_pairs` lists the final selected pair without shaving, or each
+  attempted shaving round. A final selected pair can itself appear in
+  `frontier_skips`. Ratio/table search, skip-chain search, an explicit
+  lexicographic `start_k` and `--failed-frontier` include this field.
 - `budget_exhausted`: true when an adaptive host exceeded the leaf limit;
   the returned parameters still describe the last hosts that actually ran.
 
@@ -1039,7 +1055,9 @@ and `shave_applied` (certified result and shave index). Replayers retain the
 certified trees when a shave is applied, then continue with the remaining game.
 For `skip-chain-scc`, `iteration_done` also records the selected `round_pair`
 so replay can check the preceding `k_raised` and `t_raised` events.
-A skipped pass reports the reused host's node count in `host_built`, resets
+With `--failed-frontier`, `frontier_skipped` carries a `round_pair` and
+starts no lift. The `known_empty` phase identifies a reused single-player
+result. That pass reports the reused host's node count in `host_built`, resets
 the player's labels, assigns each residual vertex to root S, and certifies the
 empty dominion without a lifting round.
 `tests/trace_replay.py` implements these rules without reading result trees
