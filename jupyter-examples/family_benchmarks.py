@@ -162,7 +162,9 @@ def pin_binary(binary, directory, name):
 
 
 def worker_digest(root):
-    hashes = {name: sha256(root / name) for name in WORKER_FILES}
+    # The two shipped workers predate the shared parameter-order module.
+    files = WORKER_FILES if (root / WORKER_FILES[-1]).exists() else WORKER_FILES[:-1]
+    hashes = {name: sha256(root / name) for name in files}
     return hashlib.sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
 
 
@@ -170,13 +172,22 @@ def pin_worker(directory, revision=None):
     directory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=directory) as tmp:
         staged = Path(tmp) / 'bundle'
-        for name in WORKER_FILES:
+        sources = {name: name for name in WORKER_FILES}
+        if revision is not None:
+            # git show reads a symlink's text. Pin the module it points to
+            # when the selected revision contains the shared implementation.
+            module = 'python/strahler/_parameter_order.py'
+            if subprocess.check_output(['git', 'ls-tree', '--name-only', revision, '--', module], cwd=ROOT):
+                sources[WORKER_FILES[-1]] = module
+            else:
+                del sources[WORKER_FILES[-1]]
+        for name, source in sources.items():
             path = staged / name
             path.parent.mkdir(parents=True, exist_ok=True)
             if revision is None:
                 shutil.copyfile(ROOT / name, path)
             else:
-                path.write_bytes(subprocess.check_output(['git', 'show', f'{revision}:{name}'], cwd=ROOT))
+                path.write_bytes(subprocess.check_output(['git', 'show', f'{revision}:{source}'], cwd=ROOT))
             path.chmod(0o444)
         digest = worker_digest(staged)
         target = directory / digest

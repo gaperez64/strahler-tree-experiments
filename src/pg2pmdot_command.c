@@ -9,10 +9,12 @@
 
 #include "cli_commands.h"
 #include "cli_version.h"
+#include "failed_frontier.h"
 #include "json_utils.h"
 #include "pg_preprocess.h"
 #include "pm_tree_dot.h"
 #include "strahler_tree_version.h"
+#include "utils.h"
 
 enum { EXIT_GAME = 3, EXIT_SOLVER = 4, EXIT_IO = 5 };
 
@@ -30,8 +32,60 @@ typedef struct {
   bool stats;
   bool stats_only;
   bool incremental;
+  bool log_frontier;
+  SCCProbe probe;
+  FrontierCounts counts;
+  size_t event_count, event_capacity;
+  PMFrontierEvent *events;
   char const *start_winner;
 } Output;
+
+static void report_probe(void *context, SCCProbe const *probe) {
+  Output *output = context;
+  output->probe = *probe;
+  if (output->stats)
+    scc_probe_stats(output->io->err, probe);
+}
+
+static bool report_frontier(void *context, PMFrontierEvent const *event) {
+  Output *output = context;
+  if (output->json && output->log_frontier) {
+    PUSH_OR(output->events, output->event_count, output->event_capacity, *event,
+            return false);
+  }
+  output->counts.known_empty += event->known_empty[0] + event->known_empty[1];
+  output->counts.certified_empty +=
+      event->certified_empty[0] + event->certified_empty[1];
+  if (event->skipped) {
+    ++output->counts.skipped_pairs;
+    if (output->stats)
+      fprintf(output->io->err,
+              "failed-frontier: skipped k=%zu t=%zu after=%zu\n", event->pair.k,
+              event->pair.t, event->after);
+  }
+  return true;
+}
+
+static void frontier_json(FILE *out, Output const *output) {
+  fputs(",\"frontier_attempts\":[", out);
+  size_t attempts = 0, skips = 0;
+  for (size_t i = 0; i < output->event_count; i++) {
+    PMFrontierEvent const *e = output->events + i;
+    if (!e->skipped)
+      fprintf(out, "%s[%zu,%zu,%s,%s]", attempts++ ? "," : "", e->pair.k,
+              e->pair.t, e->won[0] ? "true" : "false",
+              e->won[1] ? "true" : "false");
+  }
+  fputs("],\"frontier_skips\":[", out);
+  for (size_t i = 0; i < output->event_count; i++) {
+    PMFrontierEvent const *e = output->events + i;
+    if (e->skipped)
+      fprintf(out, "%s{\"pair\":[%zu,%zu],\"after\":%zu}", skips++ ? "," : "",
+              e->pair.k, e->pair.t, e->after);
+  }
+  fputs("],", out);
+  frontier_counts_json(out, output->counts);
+}
 
 static void usage(FILE *out, char *argv[]) {
   cli_usage(out, argv[0], " [FILE]");
@@ -56,9 +110,13 @@ static void usage(FILE *out, char *argv[]) {
         "  --repeat-fixed                              Repeat fixed STRPM "
         "hosts until shaving stalls; requires --k, --t, --iter-shave\n"
         "  --search=lexicographic|ratio|table|monotone-tab|skip-chain|"
-        "skip-chain-tab\n"
-        "      Select the adaptive parameter order. Both skip-chain orders "
-        "require --iter-shave.\n"
+        "skip-chain-tab|skip-chain-scc-attractor\n"
+        "      All skip-chain orders require --iter-shave.\n"
+        "  --failed-frontier                           Skip certified-empty "
+        "Strahler search pairs\n"
+        "  --salvage-gate                              Require a probe with "
+        "positive salvage credit\n"
+
         "  --start-k=K --start-t=T                      First lexicographic "
         "pair (default: 1,0)\n"
         "  --stats                                     Print statistics to "
@@ -190,6 +248,8 @@ int pg2pmdot_command(int argc, char *argv[], CLIIO *io) {
     OPT_START_T,
     OPT_REPEAT_FIXED,
     OPT_STATS,
+    OPT_FRONTIER,
+    OPT_SALVAGE,
     OPT_NO_VERIFY
   };
   static struct option const options[] = {
@@ -212,6 +272,8 @@ int pg2pmdot_command(int argc, char *argv[], CLIIO *io) {
       {"start-k", required_argument, nullptr, OPT_START_K},
       {"start-t", required_argument, nullptr, OPT_START_T},
       {"stats", no_argument, nullptr, OPT_STATS},
+      {"failed-frontier", no_argument, nullptr, OPT_FRONTIER},
+      {"salvage-gate", no_argument, nullptr, OPT_SALVAGE},
       {"no-verify", no_argument, nullptr, OPT_NO_VERIFY},
       {nullptr, 0, nullptr, 0},
   };
@@ -345,14 +407,18 @@ int pg2pmdot_command(int argc, char *argv[], CLIIO *io) {
       bool const skip_chain = strcmp(parser.argument, "skip-chain") == 0;
       bool const skip_chain_tab =
           strcmp(parser.argument, "skip-chain-tab") == 0;
+      solve_options.attractor_probe =
+          strcmp(parser.argument, "skip-chain-scc-attractor") == 0;
       solve_options.lexicographic =
           skip_chain || strcmp(parser.argument, "lexicographic") == 0;
       solve_options.ratio = strcmp(parser.argument, "ratio") == 0;
       solve_options.monotone_table =
-          skip_chain_tab || strcmp(parser.argument, "monotone-tab") == 0;
+          solve_options.attractor_probe || skip_chain_tab ||
+          strcmp(parser.argument, "monotone-tab") == 0;
       solve_options.table =
           solve_options.monotone_table || strcmp(parser.argument, "table") == 0;
-      solve_options.skip_chain = skip_chain || skip_chain_tab;
+      solve_options.skip_chain =
+          skip_chain || skip_chain_tab || solve_options.attractor_probe;
       if (!solve_options.lexicographic && !solve_options.ratio &&
           !solve_options.table) {
         return cli_error_to(io->err, argv[0], "Invalid --search value");
@@ -361,6 +427,12 @@ int pg2pmdot_command(int argc, char *argv[], CLIIO *io) {
     }
     case OPT_STATS:
       output.stats = true;
+      break;
+    case OPT_FRONTIER:
+      solve_options.failed_frontier = true;
+      break;
+    case OPT_SALVAGE:
+      solve_options.salvage_gate = true;
       break;
     case OPT_NO_VERIFY:
       solve_options.verify = false;
@@ -380,6 +452,15 @@ int pg2pmdot_command(int argc, char *argv[], CLIIO *io) {
   }
   output.stats = output.stats || output.stats_only;
   solve_options.fixed = k_given || bits_given;
+  if (solve_options.failed_frontier &&
+      (solve_options.fixed || solve_options.algorithm != PM_STRAHLER))
+    return cli_error_to(
+        io->err, argv[0],
+        "--failed-frontier requires unfixed Strahler parameters");
+  if (solve_options.salvage_gate && !solve_options.attractor_probe)
+    return cli_error_to(
+        io->err, argv[0],
+        "--salvage-gate requires --search=skip-chain-scc-attractor");
   if (solve_options.repeat_fixed &&
       (!k_given || !t_given || !solve_options.incremental ||
        solve_options.algorithm != PM_STRAHLER)) {
@@ -472,6 +553,22 @@ int pg2pmdot_command(int argc, char *argv[], CLIIO *io) {
     json_game(io->out, &game, &preprocessed.priority_map);
     fputs(",\"rounds\":[", io->out);
   }
+  solve_options.search_context = &output;
+  solve_options.report_probe = report_probe;
+  output.log_frontier = solve_options.failed_frontier;
+  if (solve_options.failed_frontier || solve_options.attractor_probe)
+    solve_options.frontier_visit = report_frontier;
+  size_t const n = pg_set_count(&preprocessed.active);
+  size_t t_full = 0;
+  for (size_t v = n; v > 1; v >>= 1)
+    ++t_full;
+  size_t const even_height = (size_t)((game.max_priority + 1) / 2 + 1);
+  size_t const odd_height = (size_t)(game.max_priority / 2 + 2);
+  if (output.stats &&
+      (solve_options.failed_frontier || solve_options.attractor_probe))
+    fprintf(io->err,
+            "strahler: vertices=%zu t_full=%zu height=%zu odd_height=%zu\n", n,
+            t_full, even_height, odd_height);
   PMError error = {0};
   if (!pm_solve(&game, &preprocessed.active, &solve_options, write_output,
                 &output, &error)) {
@@ -479,9 +576,22 @@ int pg2pmdot_command(int argc, char *argv[], CLIIO *io) {
     goto cleanup;
   }
   if (output.json) {
-    fputs("]}\n", io->out);
+    fputc(']', io->out);
+    if (solve_options.failed_frontier) {
+      fprintf(io->out, ",\"schedule_bounds\":[%zu,%zu,%zu]", even_height,
+              t_full, odd_height);
+      frontier_json(io->out, &output);
+    }
+    if (output.probe.estimate.raw_rank) {
+      fputs(",\"scc_decision\":", io->out);
+      scc_probe_json(io->out, &output.probe);
+    }
+    fputs("}\n", io->out);
   }
   if (output.stats) {
+    if (solve_options.failed_frontier || solve_options.attractor_probe) {
+      frontier_counts_stats(io->err, output.counts);
+    }
     fprintf(io->err, "start: vertex=%" PRIu64 " winner=%s\n", game.start_id,
             output.start_winner);
   }
@@ -494,6 +604,7 @@ cleanup:
   if (status != EXIT_SUCCESS && errno == ENOMEM) {
     fputs("Failed to allocate memory\n", io->err);
   }
+  free(output.events);
   pg_preprocess_destroy(&preprocessed);
   if (io->game == nullptr) {
     pg_game_destroy(&game);

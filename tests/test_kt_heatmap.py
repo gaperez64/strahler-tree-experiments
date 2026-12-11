@@ -172,8 +172,10 @@ def test_skip_chain_stats_round_trip(tmp_path, name):
     row = kt.stats_summary(name, stats, 'complete', 17)
     order = kt.SKIP_CHAIN[name]
     pm = name.startswith('pm-')
-    if order == 'skip-chain-scc':
+    if name in maps.SCC:
         expected = [(1, 0), (3, 2)]
+        if pm:
+            expected += [(4, 1), (4, 2), (4, 3)]
         assert row['scc_probe'] == [3, 2]
         assert row['scc_raw_rank'] == row['scc_attractor_rank'] == 3
         assert row['scc_raw_truncated'] is False and row['scc_attractor_truncated'] is False
@@ -204,8 +206,12 @@ def test_skip_chain_stats_round_trip(tmp_path, name):
     assert tuple(runs) == (*kt.BACKENDS, name)
     assert maps.visited_maxima(runs[name]) == tuple(map(max, zip(*expected)))
     assert runs[name][GAME]['winner_check'] == 'reference'
+    if name == maps.SALVAGE:
+        assert row['scc_probe_salvage_credit'] == [3, 2]
+        with pytest.raises(ValueError, match='SCC decision'):
+            maps.check_completion(dict(row, backend=name, game=GAME, scc_probe_salvage_credit=[2, 3]), 17)
     invalid = [expected[1:]]
-    if order == 'skip-chain-scc':
+    if name in maps.SCC:
         invalid += [[expected[0], (2, 3), *expected[1:]], [*expected[:2], *expected[1:]]]
         for probe in ([2, 1], None):
             with pytest.raises(ValueError, match='Invalid round history'):
@@ -886,7 +892,7 @@ def test_frontier_skip_journal(tmp_path):
         with pytest.raises(ValueError, match='Invalid round history'):
             maps.check_measurement(dict(row, frontier_skips=skips), 17, 4, command)
 
-    forged = dict(row, pairs_used=[(1, 0), (2, 3), (2, 4)],
+    forged = dict(row, frontier_skipped_pairs=2, frontier_skipped_player_passes=4, pairs_used=[(1, 0), (2, 3), (2, 4)],
                   frontier_attempts=[a for a in row['frontier_attempts'] if a[:2] != [2, 2]],
                   frontier_skips=[{'after': 1, 'pair': [2, 2]}, {'after': 1, 'pair': [2, 1]}])
     with pytest.raises(ValueError, match='uncertified frontier skip'):
@@ -899,3 +905,31 @@ def test_frontier_skip_journal(tmp_path):
                      'failed-frontier: skipped k=2 t=2 after=1\n')
     with pytest.raises(ValueError, match='uncertified frontier skip'):
         kt.stats_summary(name, stats, 'timeout', 17, command)
+
+
+@native
+def test_capped_probe_is_a_terminal_skip(tmp_path):
+    name = 'lifting-skip-chain-scc-frontier+iter'
+    binary, *flags = kt.commands([name])[name]
+    command = [BUILD / binary, *flags, '--tree-k=1']
+    stats = tmp_path / 'stats'
+    game = ROOT / 'tests/games/frontier_failed_probe.pg'
+    lines = subprocess.run([*command, game], capture_output=True, check=True, text=True).stderr.splitlines(True)
+    stats.write_text(''.join(lines))
+    result = kt.stats_summary(name, stats, 'partial', 24, command)
+    assert result['pairs_used'] == [(1, 0)]
+    assert result['scc_probe_selected'] == [1, 2]
+    assert result['frontier_skips'] == [dict(after=1, pair=[1, 2])]
+    maps.check_measurement(dict(result, backend=name, game=GAME, outcome='partial'), 24, 4, command)
+
+    # Stage 2 had a rank report and a selected probe, including when that
+    # candidate was itself skipped at an effective rank of one.
+    stats.write_text(''.join(line for line in lines if not line.startswith('scc-decision:')))
+    old = kt.stats_summary(name, stats, 'partial', 24, command)
+    maps.check_measurement(dict(old, backend=name, game=GAME, outcome='partial'), 24, 4, command)
+
+    skipped = next(i for i, line in enumerate(lines) if line.startswith('failed-frontier: skipped'))
+    stats.write_text(''.join(lines[:skipped]))
+    prefix = kt.stats_summary(name, stats, 'timeout', 24, command)
+    assert prefix['frontier_skips'] == [] and 'frontier_skipped_pairs' not in prefix
+    maps.check_measurement(dict(prefix, backend=name, game=GAME, outcome='timeout'), 24, 4, command)

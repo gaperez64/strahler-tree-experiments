@@ -5,7 +5,8 @@
 
 #include "ad_lift_tree.h"
 #include "ad_tree.h"
-#include "parameter_pair.h"
+#include "failed_frontier.h"
+#include "scc_rank.h"
 
 typedef struct {
   size_t const *indices;
@@ -51,6 +52,8 @@ typedef struct {
   bool valid;
   ADResult const *result;
   ParameterPair const *round_pair;
+  SCCProbe const *probe;
+  FrontierCounts const *frontier_counts;
 } ADTraceEvent;
 
 typedef struct {

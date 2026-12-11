@@ -10,8 +10,9 @@ import subprocess
 import sys
 import unittest
 
-BINARY = Path(sys.argv.pop(1)).resolve()
 ROOT = Path(__file__).resolve().parents[1]
+BINARY = (Path(sys.argv.pop(1)).resolve() if __name__ == '__main__'
+          else Path(os.environ.get('STRAHLER_BUILD_DIR', ROOT / 'build')) / 'pg2pmdot')
 
 
 def paths(node, prefix=()):
@@ -146,7 +147,7 @@ class BoundedStrpmTests(unittest.TestCase):
             game = [(rng.randrange(1, 6), rng.randrange(2),
                      tuple(rng.sample(range(size), rng.randrange(1, min(size, 3) + 1))))
                     for _ in range(size)]
-            for k, t in ((1, 0), (1, 2), (2, 1), (2, 2), (3, 1)):
+            for k, t in ((1, 0), (1, 2), (2, 0), (2, 1), (2, 2), (3, 0), (3, 1)):
                 self.compare(game, k, t)
 
 

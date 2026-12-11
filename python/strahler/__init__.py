@@ -141,6 +141,7 @@ def decompose(game, algorithm=None, *, args=None, **options):
     'skip-chain-tab' with iter_shave=True continues in monotone-tab order after (1,0) stalls.
     'skip-chain-scc' probes the residual's SCC rank at that stall (non-symmetric lifting only).
     'table' orders small hosts by size; 'monotone-tab' keeps provable embeddings.
+    'skip-chain-scc-attractor' uses the SCC-local attractor rank.
     Algorithms: zielonka, zielonka-sym, lifting, lifting-sym. Host options and
     preprocessing use the CLI's spelling, e.g. adaptive_t='incremental',
     tree_k=2, tree_t=1, kary=2, tree_file=path, initial_shave='all', iter_shave=True.
@@ -350,6 +351,7 @@ def progress_measures(game, *, args=None, **options):
     search='skip-chain' with iter_shave=True advances from (1,0) to (2,1).
     'skip-chain-tab' with iter_shave=True continues in monotone-tab order after (1,0) stalls.
     'table' orders small hosts by size; 'monotone-tab' keeps provable embeddings.
+    'skip-chain-scc-attractor' supports salvage_gate=True. failed_frontier=True skips certified pairs.
     algorithm='strahler' (default) or 'succinct'; k/t, bits, iter_shave and
     preprocessing options follow pg2pmdot. Each round keeps complete status.
     """

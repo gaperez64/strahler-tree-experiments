@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GAMES = ROOT / 'tests/games'
 BINARY = Path(os.environ.get('STRAHLER_BUILD_DIR', ROOT / 'build')) / 'pg2adot'
 ORDERS = ('lexicographic', 'ratio', 'table', 'monotone-tab', 'skip-chain',
-          'skip-chain-tab', 'skip-chain-scc')
+          'skip-chain-tab', 'skip-chain-scc', 'skip-chain-scc-attractor')
 
 
 def solve(game, options):
@@ -258,3 +258,111 @@ def test_json_rejects_uncertified_position(after):
     result['frontier_skips'][0]['after'] = after
     with pytest.raises(AssertionError, match='frontier skip'):
         document(result)
+
+
+def pm_run(game, *options):
+    return subprocess.run([BINARY.with_name('pg2pmdot'), '--format=json', *options, game],
+                          text=True, capture_output=True, timeout=30)
+
+
+@pytest.mark.parametrize('order,shaving', [(o, shave) for o in (None, *ORDERS) for shave in (False, True)
+                                            if o != 'skip-chain-scc' and (shave or not o or not o.startswith('skip-chain'))])
+def test_pm_frontier_preserves_certificates(order, shaving):
+    flags = ['--iter-shave'] if shaving else []
+    if order:
+        flags.append('--search=' + order)
+    saw_skip = False
+    for game in sorted(GAMES.glob('*.pg')) + sorted(GAMES.glob('*.gm')):
+        old, new = (pm_run(game, *flags, *extra) for extra in ([], ['--failed-frontier']))
+        assert old.returncode == new.returncode, (game, flags, new.stderr)
+        if old.returncode:
+            assert game.name == 'incomplete.pg' or old.stderr == new.stderr
+            continue
+        baseline, optimized = json.loads(old.stdout), json.loads(new.stdout)
+        document(optimized)
+        skipped = {skip['after'] + i + 1 for i, skip in enumerate(optimized['frontier_skips'])}
+        saw_skip |= bool(skipped)
+        kept = []
+        for row in baseline['rounds']:
+            if row['round'] in skipped:
+                assert not row['complete']
+                assert all(tree['tree'] is None and not tree['attracted'] for tree in row['trees'])
+            else:
+                number = row['round'] - sum(index < row['round'] for index in skipped)
+                kept.append(dict(row, round=number))
+        assert optimized['rounds'] == kept, (game, flags)
+    if order in ('lexicographic', 'table'):
+        assert saw_skip
+
+
+def test_pm_salvage_mechanism(tmp_path):
+    import sys
+    sys.path.insert(0, str(ROOT / 'scripts'))
+    try:
+        from incremental_t import saturated_game
+        from find_disagreements import game_text
+    finally:
+        sys.path.pop(0)
+    shape = ()
+    game = tmp_path / 'saturated.pg'
+    for rank in range(2, 5):
+        shape = shape, shape
+        if rank == 3:
+            continue
+        game.write_text(game_text(saturated_game(shape)))
+        flags = ['--iter-shave', '--search=skip-chain-scc-attractor', '--salvage-gate']
+        result = json.loads(pm_run(game, *flags, '--failed-frontier').stdout)
+        document(result)
+        decision = result['scc_decision']
+        assert decision['scc_probe_candidate'] == [rank, rank-1]
+        assert result['frontier_attempts'][0] == [1, 0, False, False]
+        if rank == 2:
+            assert decision['scc_probe_selected'] is None
+            assert decision['scc_probe_rejection_reason'] == 'zero_credit'
+            assert decision['scc_probe_salvage_credit'] == [0, 0]
+            assert result['frontier_attempts'][1][:2] == [3, 1]
+        else:
+            assert decision['scc_probe_selected'] == [4, 3]
+            assert decision['scc_probe_rejection_reason'] is None
+            assert decision['scc_probe_salvage_credit'] == [7, 5]
+            assert result['frontier_attempts'][1] == [4, 3, False, False]
+            assert result['frontier_attempts'][2][:2] == [5, 1]
+        independent = json.loads(pm_run(game, *flags).stdout)
+        assert independent['rounds'] == result['rounds']
+        decision['scc_probe_salvage_credit'][0] += 1
+        with pytest.raises(ValueError, match='SCC decision'):
+            document(result)
+
+
+def test_pm_frontier_rejects_unsupported_modes():
+    for flags in (['--failed-frontier', '--algorithm=succinct'], ['--failed-frontier', '--k=2', '--t=1'],
+                  ['--search=skip-chain-scc', '--iter-shave'], ['--search=table', '--salvage-gate'],
+                  ['--search=skip-chain-scc-attractor'], ['--search=skip-chain-scc-attractor', '--iter-shave',
+                                                           '--start-k=2']):
+        assert pm_run(GAMES / 'even_loop.pg', *flags).returncode == 2
+    assert solve(GAMES / 'even_loop.pg', ['--salvage-gate']).returncode == 2
+
+
+@pytest.mark.parametrize('player', ['even', 'odd'])
+def test_pm_empty_preprocessed_frontier(player):
+    result = pm_run(GAMES / 'even_loop.pg', f'--player={player}', '--initial-shave=all',
+                    '--search=ratio', '--failed-frontier')
+    document(json.loads(result.stdout))
+
+
+def test_pm_shave_and_asymmetric_probe():
+    flags = ['--iter-shave', '--failed-frontier']
+    table = json.loads(pm_run(GAMES / 'shave_strahler_three.pg', '--search=table', *flags).stdout)
+    # Odd's first shave invalidates Even's failure. Reusing the identical
+    # Even pass at (1,0) supplies no fresh certificate for (1,1).
+    assert table['frontier_attempts'][:3] == [[1, 0, False, True], [1, 0, False, False], [1, 1, False, False]]
+    assert table['frontier_skips'][0] == dict(pair=[1, 2], after=3)
+    with pytest.raises(AssertionError):
+        document(dict(table, certified_empty_passes=table['certified_empty_passes'] + 1))
+
+    probe = json.loads(pm_run(GAMES / 'frontier_failed_probe.pg', '--search=skip-chain-scc-attractor', *flags).stdout)
+    assert probe['schedule_bounds'] == [3, 4, 4]
+    # At (4,1), Even clamps to (3,1), covered by the failed (3,2).
+    # Odd still needs (4,1), so both players appear in the next real round.
+    assert probe['frontier_attempts'][1:3] == [[3, 2, False, False], [4, 1, False, False]]
+    assert not probe['frontier_skips']

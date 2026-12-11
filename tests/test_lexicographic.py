@@ -717,18 +717,28 @@ def test_scc_search_option_validation(options):
 
 @pytest.mark.parametrize('path', [
     *(EXAMPLES.parent / 'examples' / name for name in EXAMPLE_NAMES),
-    *(EXAMPLES.parent / 'tests/games' / name for name in
-      (*REGRESSIONS, 'lifted_shape_cycle.pg', 'pm_jump_order.pg', 'shave_strahler_three.pg')
-      if name != 'incomplete.pg')], ids=lambda path: path.name)
+    *(path for path in sorted((EXAMPLES.parent / 'tests/games').iterdir())
+      if path.suffix in ('.pg', '.gm') and path.name != 'incomplete.pg')], ids=lambda path: path.name)
 def test_scc_search_cli_winning_regions(path):
     build = Path(os.environ.get('STRAHLER_BUILD_DIR', EXAMPLES.parent / 'build'))
     winners = []
-    for order in ('skip-chain-tab', 'skip-chain-scc'):
+    ad_certificates, pm_certificates = [], []
+    for order in ('skip-chain-tab', 'skip-chain-scc', 'skip-chain-scc-attractor'):
         flags = ['--iter-shave', f'--search={order}', '--format=json', path]
         ad = strahler.Result(subprocess.check_output([build / 'pg2adot', *flags], text=True, timeout=30))
         assert ad.complete
         winners.append(ad_wins(ad))
-    assert winners[0] == winners[1]
+        ad_certificates.append((ad.trees, [shave for shave in ad.data['shaves'] if any(shave['attracted'])]))
+        if order != 'skip-chain-scc':
+            gate = ['--salvage-gate', '--failed-frontier'] if order.endswith('attractor') else []
+            pm = json.loads(subprocess.check_output([build / 'pg2pmdot', *gate, *flags], text=True, timeout=30))
+            assert pm['rounds'][-1]['complete']
+            winners.append(pm_wins(pm))
+            pm_certificates.append([[(p['tree'], p['attracted'], p['shaved']) for p in r['trees']]
+                                    for r in pm['rounds'] if any(p['tree'] for p in r['trees'])])
+    assert all(won == winners[0] for won in winners)
+    assert all(certs == ad_certificates[0] for certs in ad_certificates)
+    assert pm_certificates[0] == pm_certificates[1]
 
 
 def test_scc_probe_repeats_a_productive_pair():

@@ -6,8 +6,8 @@
 
 #include "ad_lift_solve.h"
 #include "failed_frontier.h"
-#include "parameter_queue.h"
 #include "pg_attractor.h"
+#include "scc_probe.h"
 #include "stree.h"
 #include "utils.h"
 
@@ -255,7 +255,7 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
     return run_strahler(solver, player, k, t);
   }
   solver->lifted[player] = false;
-  if (solver->options->failed_frontier) {
+  if (solver->options->failed_frontier || solver->options->scc_probe) {
     AD_TRACE(solver->options->trace, .kind = AD_TRACE_PHASE, .player = player,
              .name = "known_empty");
   }
@@ -482,11 +482,6 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
     if (table) {
       k = queue->ordered.k;
       t = queue->ordered.t;
-      SCCProbe *probe = &solver->search->probe;
-      if (queue->ordered_prefix && probe->k == k && probe->t == t) {
-        parameter_table_advance(queue);
-        continue;
-      }
     } else if (ratio) {
       k = queue->heap[0].k;
       t = queue->heap[0].t;
@@ -507,10 +502,6 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
         over |= status == HOST_OVER_BUDGET;
       }
       if (over && table) {
-        SCCProbe *probe = &solver->search->probe;
-        if (probe->k == k && probe->t == t) {
-          probe->k = 0;
-        }
         queue->table_budget_skipped = true;
         parameter_table_advance(queue);
         continue;
@@ -559,14 +550,17 @@ check_strahler_budget(Solver *solver, PGPlayer const player, size_t const k,
                   return false;
                 });
       }
+    }
+    if (pruning || solver->options->scc_probe) {
       for (size_t p = 0; p < 2; p++) {
         if (!solver->lifted[p]) {
           solver->search->known_empty_passes++;
         } else if (solver->outcome[p].decomposition == nullptr) {
           /* run_strahler built the canonical host at this player's original
            * height, hence it has the rank-bounded universality property. */
-          failed_frontier_record_empty(frontier, (PGPlayer)p, bound[p], t,
-                                       true);
+          if (pruning)
+            failed_frontier_record_empty(frontier, (PGPlayer)p, bound[p], t,
+                                         true);
           solver->search->certified_empty_passes++;
         }
       }
@@ -711,6 +705,7 @@ solve_once(PGGame const *game, PGSet const *domain, PGSet const *host_domain,
        (options->symmetric ||
         !(options->lexicographic || options->table || options->ratio))) ||
       (options->monotone_table && !options->table) ||
+      (options->attractor_probe && !options->scc_probe) ||
       (options->scc_probe && (options->symmetric || !options->skip_chain ||
                               !options->monotone_table)) ||
       (options->skip_chain &&
@@ -886,28 +881,35 @@ solve_once(PGGame const *game, PGSet const *domain, PGSet const *host_domain,
 }
 
 /* Insert a single attempt without consuming the next table or heap entry. */
-[[nodiscard]] static bool
-parameter_scc_probe(ADSearch *search, PGGame const *game, PGSet const *domain) {
-  search->probe.estimate = pg_scc_rank_estimate(game, domain);
-  int const rank = search->probe.estimate.raw_rank;
-  if (rank < 0) {
+[[nodiscard]] static bool parameter_scc_probe(Solver *solver,
+                                              PGSet const *domain) {
+  ADSearch *search = solver->search;
+  SCCProbe *probe = &search->probe;
+  if (!scc_probe_prepare(probe, &search->queue, solver->game, domain,
+                         solver->options->attractor_probe)) {
+    solve_error(solver->error, "failed to estimate SCC rank");
     return false;
   }
-  ParameterQueue *queue = &search->queue;
-  if (rank >= 2) {
-    size_t const k = smaller((size_t)rank, queue->k_max);
-    size_t const t = smaller((size_t)(rank - 1), queue->t_max);
-    size_t const key = k * queue->width + t;
-    if (!(queue->seen[key] & 2)) {
-      queue->seen[key] |= 2;
-      queue->ordered = (ParameterPair){.k = k, .t = t};
-      queue->ordered_prefix = false;
-      search->probe.k = k;
-      search->probe.t = t;
-      return true;
+  if (!probe->rejection) {
+    for (size_t p = 0; p < 2; ++p) {
+      size_t const k =
+          smaller(probe->candidate.k, solver->stats->player[p].k_full);
+      HostStatus const status = check_strahler_budget(
+          solver, (PGPlayer)p, k, probe->candidate.t, false);
+      if (status == HOST_FAILED)
+        return false;
+      if (status == HOST_OVER_BUDGET) {
+        probe->rejection = "leaf_budget";
+        search->queue.table_budget_skipped = true;
+        break;
+      }
     }
   }
-  parameter_table_advance(queue);
+  scc_probe_schedule(probe, &search->queue);
+  if (solver->options->report_probe)
+    solver->options->report_probe(solver->options->probe_context, probe);
+  AD_TRACE(solver->options->trace, .kind = AD_TRACE_PHASE, .name = "scc_probe",
+           .probe = probe);
   return true;
 }
 
@@ -1078,7 +1080,12 @@ parameter_scc_probe(ADSearch *search, PGGame const *game, PGSet const *domain) {
         exhausted = queue->count == 0;
       } else if (options->table) {
         if (options->scc_probe && shave->k == 1 && shave->t == 0) {
-          if (!parameter_scc_probe(search, game, &remaining)) {
+          if (!parameter_scc_probe(&(Solver){.game = game,
+                                             .options = options,
+                                             .stats = stats,
+                                             .error = error,
+                                             .search = search},
+                                   &remaining)) {
             goto cleanup;
           }
         } else {
@@ -1158,7 +1165,13 @@ bool ad_lift_solve(PGGame const *game, PGSet const *domain,
   parameter_queue_destroy(&search.queue);
   if (trace != nullptr) {
     if (--trace->nesting == 0 && success) {
-      AD_TRACE(trace, .kind = AD_TRACE_RESULT, .result = result);
+      FrontierCounts counts = {.certified_empty = search.certified_empty_passes,
+                               .known_empty = search.known_empty_passes,
+                               .skipped_pairs = search.skip_count};
+      AD_TRACE(trace, .kind = AD_TRACE_RESULT, .result = result,
+               .frontier_counts = options->failed_frontier || options->scc_probe
+                                      ? &counts
+                                      : nullptr);
     }
     if (success && trace->failed) {
       ad_result_destroy(result);

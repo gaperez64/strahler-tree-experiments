@@ -2,7 +2,7 @@
 
 from collections import deque
 
-from ._frontier import FailedFrontier
+from ._frontier import FailedFrontier, host_options
 
 
 def vertices(node, side=True):
@@ -18,11 +18,12 @@ class _FrontierReplay:
 
     def __init__(self, command):
         self.command = command
-        self.shaving = '--iter-shave' in command
+        self.shaving = '--iter-shave' in host_options(command)
         self.frontier = None
         self.heights = [0, 0]
         self.empty = [None, None]
         self.reused = [False, False]
+        self.certified = self.known = 0
         self.k = self.t = self.t_full = self.residual_size = 0
 
     def phase(self, event, levels):
@@ -46,14 +47,19 @@ class _FrontierReplay:
             if player == 1:
                 assert self.empty[0] is not None and self.frontier.fits(self.k, self.t), event
                 self.frontier.visit(self.k, self.t, productive=self.shaving and not all(self.empty))
+                self.known += sum(self.reused)
                 for p in (0, 1):
                     if self.empty[p] and not self.reused[p]:
                         self.frontier.record(p, self.k, self.t)
+                        self.certified += 1
         elif phase == 'shave_applied' and self.residual_size != len(event['vertices']):
             self.residual_size = len(event['vertices'])
             self.frontier.reset()
+        elif phase == 'scc_probe':
+            assert self.frontier.previous == (1, 0) and not self.frontier.repeat and self.frontier.decision is None
+            self.frontier.check_decision(event['probe'])
         elif phase == 'frontier_skipped':
-            assert self.frontier.contains(*event['round_pair']), event
+            assert self.frontier.pruning and self.frontier.contains(*event['round_pair']), event
             try:
                 self.frontier.visit(*event['round_pair'], skipped=True)
             except ValueError as error:
@@ -128,13 +134,10 @@ class Replay:
         kind = event['event']
         if kind == 'header':
             assert event['schema'] == 'strahler-trace/1'
-            for option in event.get('options', ()):
-                if option == '--':
-                    break
-                if option == '--failed-frontier':
-                    self.frontier = _FrontierReplay(event['options'])
-                if option.startswith('--search='):
-                    self.scc_probe = option == '--search=skip-chain-scc'
+            options = host_options(event.get('options', ()))
+            self.scc_probe = options.get('--search') in ('skip-chain-scc', 'skip-chain-scc-attractor')
+            if self.scc_probe or '--failed-frontier' in options:
+                self.frontier = _FrontierReplay(event['options'])
             return
         assert event['step'] == self.step + 1, event
         self.step = event['step']
@@ -142,7 +145,10 @@ class Replay:
         path = tuple(event.get('path', ()))
         if kind == 'phase':
             if self.frontier is not None:
-                self.frontier.phase(event, self.levels)
+                try:
+                    self.frontier.phase(event, self.levels)
+                except ValueError as error:
+                    raise AssertionError(f"invalid iteration_done or frontier history: {error}") from error
             if event['phase'] in ('k_raised', 't_raised'):
                 self.round_parameters.append((event['phase'], event['value']))
             elif event['phase'] == 'frontier_skipped':
@@ -191,6 +197,13 @@ class Replay:
             for depth in range(len(path) + 1):
                 self.levels[player][path[:depth]] = event['h'] + 2 * (len(path) - depth)
         elif kind == 'result':
+            if 'certified_empty_passes' in event:
+                assert self.frontier is not None, event
+                for field, expected in (('certified_empty_passes', self.frontier.certified),
+                                        ('known_empty_passes', self.frontier.known),
+                                        ('frontier_skipped_pairs', len(self.frontier_skips)),
+                                        ('frontier_skipped_player_passes', 2 * len(self.frontier_skips))):
+                    assert type(event[field]) is int and event[field] == expected, event
             assert not (self.scc_probe and self.round_parameters), 'missing iteration_done before result'
             actual = [self.materialized(p) for p in range(2)]
             assert actual == event['result']['trees'], (actual, event['result']['trees'])

@@ -7,7 +7,8 @@ import csv
 import json
 import sys
 
-from _frontier import ad_host_caps, check_skips, host_fits
+from _frontier import (DECISION_FIELDS, ESTIMATES as SCC_ESTIMATE_FIELDS, FailedFrontier, ad_host_caps,
+                       check_probe_fields, check_skips, host_fits, host_options)
 from family_pair_plan import table_schedule
 
 # In the notebook ZIP gen_host_order.py sits alongside this module.
@@ -24,7 +25,14 @@ SKIP_CHAIN = {f'{backend}-{order}+iter': order for order in ('skip-chain', 'skip
 SKIP_CHAIN['lifting-sym-skip-chain-tab+iter'] = 'skip-chain-tab'
 SKIP_CHAIN['lifting-skip-chain-scc+iter'] = 'skip-chain-scc'
 FRONTIER = {f'lifting-{order}-frontier+iter': order for order in ('skip-chain-scc', 'skip-chain-tab')}
+ATTRACTOR = 'skip-chain-scc-attractor'
+SALVAGE = 'pm-strahler-skip-chain-scc-attractor-frontier-salvage+iter'
+SKIP_CHAIN['lifting-skip-chain-scc-attractor+iter'] = ATTRACTOR
+FRONTIER.update({'lifting-skip-chain-scc-attractor-frontier+iter': ATTRACTOR, SALVAGE: ATTRACTOR})
 SKIP_CHAIN.update(FRONTIER)
+SCC = {name for name, order in SKIP_CHAIN.items() if order in ('skip-chain-scc', ATTRACTOR)}
+FRONTIER_COUNTS = {'certified_empty_passes', 'frontier_skipped_pairs', 'frontier_skipped_player_passes',
+                   'known_empty_passes'}
 # Lexicographic order runs one pass per pair: k-major, t from 0 up to t_max.
 LEXICOGRAPHIC = ('pm-strahler-lexicographic', 'lifting-sym-lexicographic', 'lifting-sym-lexicographic+iter')
 EXTRA = ('lifting-adaptive', *LEXICOGRAPHIC)
@@ -35,6 +43,7 @@ LABELS = {'lifting': 'AD', 'pm-strahler': 'PM', 'lifting-adaptive+iter': 'AD ada
           **{name: f'{"PM" if name.startswith("pm-") else "AD"} {order} + iter'
              for name, order in SKIP_CHAIN.items()},
           **{name: f'AD {order} + frontier + iter' for name, order in FRONTIER.items()},
+          SALVAGE: 'PM attractor SCC + frontier + salvage + iter',
           'lifting-adaptive': 'AD adaptive', 'pm-strahler-lexicographic': 'PM lexicographic',
           'lifting-sym-skip-chain-tab+iter': 'AD-sym skip-chain-tab + iter',
           'lifting-sym-lexicographic': 'AD-sym lexicographic',
@@ -43,7 +52,6 @@ SETS = {'keiren': 'Keiren', 'syntcomp': 'SYNTCOMP 2026'}
 CHECKPOINT_METADATA = {'type', 'archive', 'member', 'vertices', 'edges', 'distinct_priorities',
                        'maximum_priority', 'compact_maximum', 'ehoa_sha256', 'conversion', 'preparation',
                        'metadata_error', 'published_start', 'reference', 'replaces_backends'}
-SCC_ESTIMATE_FIELDS = {'scc_raw_rank', 'scc_attractor_rank', 'scc_raw_truncated', 'scc_attractor_truncated'}
 
 
 COUNTS = {'keiren': 1037, 'syntcomp': 484}
@@ -129,10 +137,11 @@ def scheduled_pairs(row, history, command, height=None, odd_height=None, t_max=N
         visits.extend(history[pos:after])
         visits.append(tuple(pair))
         pos = after
-    if skips:
+    pm = row['backend'].startswith('pm-')
+    if skips or row.get('frontier_attempts'):
         if odd_height is None and row.get('parameters'):
-            odd_height = row['parameters']['odd']['H']
-        if height is None or odd_height not in (height, height - 1) or odd_height < 1:
+            odd_height = row['parameters']['odd']['depth'] + 1 if pm else row['parameters']['odd']['H']
+        if height is None or odd_height not in (height, height + (1 if pm else -1)) or odd_height < 1:
             raise ValueError('Invalid round history: missing or invalid frontier heights')
         attempts = row.get('frontier_attempts')
         if attempts is None and row.get('won') == [0, 0]:
@@ -156,7 +165,12 @@ def scheduled_pairs(row, history, command, height=None, odd_height=None, t_max=N
         if pairs != history:
             raise ValueError('Invalid round history: frontier attempts differ from pairs used')
         positioned = [dict(skip, after=ends[skip['after'] - 1]) for skip in skips]
-        check_skips(attempts, positioned, (height, odd_height), t_max, command, shaving=True)
+        counts = check_skips(attempts, positioned, (height, odd_height), t_max, command, shaving=True,
+                             pm=pm, decision=row if 'scc_probe_candidate' in row else None,
+                             legacy_probe=row.get('scc_probe'), complete=row.get('outcome') == 'complete')
+        if FRONTIER_COUNTS <= row.keys() and row.get('outcome') in ('partial', 'complete'):
+            if (row['certified_empty_passes'], row['known_empty_passes']) != counts:
+                raise ValueError('Invalid round history: inconsistent empty pass counts')
     return visits + history[pos:]
 
 
@@ -179,13 +193,36 @@ def check_table_history(row, height, t_max, command=(), *, odd_height=None):
     if any(not isinstance(p, (list, tuple)) or len(p) != 2 or
            any(type(n) is not int for n in p) for p in history):
         raise ValueError(error)
+    pm = row['backend'].startswith('pm-')
+    if '--search' not in host_options(command):
+        command = [*command, '--search=' + SKIP_CHAIN[row['backend']]]
+    if row['backend'] in FRONTIER and '--failed-frontier' not in command:
+        command = [*command, '--failed-frontier']
+    if row['backend'] == SALVAGE and '--salvage-gate' not in command:
+        command = [*command, '--salvage-gate']
+    if SKIP_CHAIN[row['backend']] == ATTRACTOR and (finished or len(history) > 1):
+        if ('scc_raw_rank' in row or len(history) > 1) and not DECISION_FIELDS <= row.keys():
+            raise ValueError(f'{error}: missing SCC decision')
+    if pm and history and row['backend'] in FRONTIER and not row.get('frontier_attempts'):
+        raise ValueError(f'{error}: missing PM frontier evidence')
     history = scheduled_pairs(row, list(map(tuple, history)), command, height, odd_height, t_max)
+    if height is not None and odd_height is not None:
+        height = max(height, odd_height)
+    if DECISION_FIELDS.intersection(row):
+        check_probe_fields(row, pm)
+        if row.get('scc_probe') != row['scc_probe_selected']:
+            raise ValueError(f'{error}: inconsistent selected SCC probe')
+        if not pm and height is not None and t_max is not None:
+            # At the first stall, AD's choice depends only on the caps and reported rank.
+            frontier = FailedFrontier((height, height), t_max, command)
+            frontier.check_decision(row)
     probe = row.get('scc_probe')
-    if ((history or 'scc_raw_rank' in row) and SKIP_CHAIN[row['backend']] == 'skip-chain-scc'
+    if ((history or 'scc_raw_rank' in row) and row['backend'] in SCC
             and 'scc_probe' not in row):
         raise ValueError(f'{error}: missing SCC probe report')
     if probe is not None:
-        ranks = (row['scc_raw_rank'],) if 'scc_raw_rank' in row else range(2, 8)
+        rank_field = 'scc_attractor_rank' if SKIP_CHAIN[row['backend']] == ATTRACTOR else 'scc_raw_rank'
+        ranks = (row[rank_field],) if 'scc_raw_rank' in row else range(2, 8)
         if not valid_scc_probe(probe, ranks, height, t_max, k_cap, leaf_limit):
             raise ValueError(f'{error}: invalid SCC probe for the host bounds')
         probe = tuple(probe)
@@ -247,8 +284,8 @@ def check_completion(row, vertices, compact_maximum=None, command=()):
     if name in (*ITERATIVE, *SKIP_CHAIN, 'pm-strahler-lexicographic', 'lifting-sym-lexicographic+iter'):
         if not isinstance(history, list) or not history:
             raise ValueError(f'Invalid round history for {row["game"]}, {name}')
-        if SKIP_CHAIN.get(name) in ('skip-chain-tab', 'skip-chain-scc'):
-            check_table_history(row, max(even_height, odd_height) + int(pm), t_max, command, odd_height=odd_height)
+        if name in SCC or SKIP_CHAIN.get(name) == 'skip-chain-tab':
+            check_table_history(row, even_height + int(pm), t_max, command, odd_height=odd_height+int(pm))
             if row.get('frontier_skips') and row['frontier_skips'][-1]['after'] == len(history):
                 raise ValueError('Invalid round history: complete run ends in a skip')
             if tuple(history[-1]) != (k, t):
@@ -273,17 +310,22 @@ def check_completion(row, vertices, compact_maximum=None, command=()):
 
 
 def check_measurement(row, vertices, maximum, command=()):
-    if row.get('frontier_skips') and (row['backend'] not in SKIP_CHAIN or
-                                      not row['backend'].startswith('lifting-skip-chain')):
+    if row.get('frontier_skips') and row['backend'] not in FRONTIER and '--failed-frontier' not in command:
         raise ValueError('Invalid round history: unexpected frontier skips')
+    if FRONTIER_COUNTS.intersection(row):
+        if (any(type(row.get(key)) is not int or row[key] < 0 for key in FRONTIER_COUNTS) or
+                row['frontier_skipped_pairs'] != len(row.get('frontier_skips', [])) or
+                row['frontier_skipped_player_passes'] != 2 * row['frontier_skipped_pairs']):
+            raise ValueError('Invalid round history: inconsistent frontier counts')
     if row['outcome'] == 'complete':
         check_completion(row, vertices, maximum, command)
-    elif SKIP_CHAIN.get(row['backend']) == 'skip-chain-scc' or row['backend'] in FRONTIER or row.get('frontier_skips'):
+    elif row['backend'] in SCC or row['backend'] in FRONTIER or row.get('frontier_skips'):
         height = (maximum + 1) // 2 + 1 if maximum is not None else None
         parameters = row.get('parameters')
-        odd = maximum // 2 + 1 if maximum is not None else None
+        pm = row['backend'].startswith('pm-')
+        odd = maximum // 2 + 1 + int(pm) if maximum is not None else None
         if parameters:
-            player_heights = tuple(parameters[p]['H'] for p in ('even', 'odd'))
+            player_heights = tuple(parameters[p]['depth'] + 1 if pm else parameters[p]['H'] for p in ('even', 'odd'))
             if height is not None and player_heights != (height, odd):
                 raise ValueError(f'Invalid player heights for {row["game"]}')
             height, odd = player_heights
@@ -293,7 +335,7 @@ def check_measurement(row, vertices, maximum, command=()):
             if (not isinstance(bounds, list) or len(bounds) not in (2, 3) or
                     any(type(n) is not int for n in bounds) or
                     bounds[0] < 1 or not 0 <= bounds[1] < 64 or
-                    (len(bounds) == 3 and (not 1 <= bounds[2] <= bounds[0] <= bounds[2] + 1 or
+                    (len(bounds) == 3 and ((bounds[2] < 1 or bounds[2] - bounds[0] not in (0, 1 if pm else -1)) or
                                            (odd is not None and odd != bounds[2]))) or
                     (height is not None and height != bounds[0]) or
                     (t_max is not None and t_max != bounds[1])):
@@ -301,7 +343,7 @@ def check_measurement(row, vertices, maximum, command=()):
             height, t_max = bounds[:2]
             if len(bounds) == 3:
                 odd = bounds[2]
-        if SKIP_CHAIN.get(row['backend']) in ('skip-chain-scc', 'skip-chain-tab'):
+        if row['backend'] in SCC or SKIP_CHAIN.get(row['backend']) == 'skip-chain-tab':
             check_table_history(row, height, t_max, command, odd_height=odd)
         else:
             scheduled_pairs(row, list(map(tuple, row.get('pairs_used') or [])), command, height, odd, t_max)
@@ -360,12 +402,13 @@ def apply_record(checkpoints, runs, row, command=()):
     measurement_fields = {'game', 'attempt', 'pg_sha256', 'backend', 'retry', 'outcome', 'seconds',
                           'detail', 'peak_rss_mib', 'returncode', 'final_pair', 'parameters',
                           'pairs_used', 'start_winner', 'won'}
-    scc = SKIP_CHAIN.get(row['backend']) == 'skip-chain-scc'
+    scc = row['backend'] in SCC
     if row['backend'] in FRONTIER or '--failed-frontier' in command:
         measurement_fields.update(('frontier_skips', 'frontier_attempts'))
+        measurement_fields.update(FRONTIER_COUNTS)
     if scc:
         measurement_fields.add('scc_probe')
-        measurement_fields.update(SCC_ESTIMATE_FIELDS)
+        measurement_fields.update(SCC_ESTIMATE_FIELDS | DECISION_FIELDS | FRONTIER_COUNTS)
     if (scc or row['backend'] in FRONTIER or '--failed-frontier' in command) and row['outcome'] != 'complete':
         measurement_fields.add('schedule_bounds')
     if extra := row.keys() - measurement_fields:

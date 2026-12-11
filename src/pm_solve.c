@@ -25,8 +25,8 @@
 #include <limits.h>
 #include <stdlib.h>
 
-#include "parameter_queue.h"
 #include "pm_internal.h"
+#include "scc_probe.h"
 
 static size_t floor_log2(size_t value) {
   size_t logarithm = 0;
@@ -42,10 +42,24 @@ static void release_predecessors(PMLiftOrder *order) {
   order->predecessors = nullptr;
 }
 
+static bool pair_empty(FailedHostFrontier const *frontier, PMParameters pair) {
+  return failed_frontier_contains(frontier, PG_EVEN,
+                                  frontier_effective_k(frontier, 0, pair.k),
+                                  pair.t) &&
+         failed_frontier_contains(frontier, PG_ODD,
+                                  frontier_effective_k(frontier, 1, pair.k),
+                                  pair.t);
+}
+
 bool pm_solve(PGGame const *game, PGSet const *active, PMOptions const *options,
               PMVisit const visit, void *context, PMError *error) {
   if (game == nullptr || active == nullptr || options == nullptr ||
       visit == nullptr || active->bit_count != game->vertex_count ||
+      (options->attractor_probe &&
+       !(options->monotone_table && options->skip_chain)) ||
+      (options->salvage_gate && !options->attractor_probe) ||
+      (options->failed_frontier &&
+       (options->fixed || options->algorithm != PM_STRAHLER)) ||
       (options->monotone_table && !options->table) ||
       (options->skip_chain &&
        ((!options->lexicographic && !options->monotone_table) ||
@@ -97,6 +111,19 @@ bool pm_solve(PGGame const *game, PGSet const *active, PMOptions const *options,
    * nothing and only the opponent has shaved since. */
   PMParameters empty_at[2] = {0};
   bool empty_valid[2] = {false, false};
+  FailedHostFrontier frontier = {0};
+  SCCProbe probe = {0};
+  bool const track = options->failed_frontier || options->attractor_probe;
+  if (track) {
+    size_t const even_height = (size_t)((game->max_priority + 1) / 2 + 1);
+    size_t const odd_height = (size_t)(game->max_priority / 2 + 2);
+    if (!failed_frontier_init(
+            &frontier, even_height < queue.k_max ? even_height : queue.k_max,
+            odd_height < queue.k_max ? odd_height : queue.k_max, logarithm)) {
+      pm_error(error, "failed to allocate failed-host frontier");
+      goto cleanup;
+    }
+  }
   if (options->table) {
     size_t const height = (size_t)(game->max_priority / 2 + 2);
     initialized =
@@ -132,7 +159,8 @@ bool pm_solve(PGGame const *game, PGSet const *active, PMOptions const *options,
       parameter_queue_push(&queue, parameters);
     }
   }
-  for (size_t round = 1;; round++) {
+  size_t round = 0;
+  for (;;) {
     if (options->table) {
       if (!queue.ordered_valid) {
         pm_error(error, "table search exhausted before covering the game");
@@ -152,6 +180,17 @@ bool pm_solve(PGGame const *game, PGSet const *active, PMOptions const *options,
       parameters = options->ratio ? queue.heap[0] : parameter_queue_pop(&queue);
     }
     size_t const before = pg_set_count(&remaining);
+    PMFrontierEvent event = {.pair = parameters, .after = round};
+    if (options->failed_frontier && pair_empty(&frontier, parameters)) {
+      event.skipped = true;
+      if (options->frontier_visit &&
+          !options->frontier_visit(options->search_context, &event)) {
+        pm_error(error, "failed to report a frontier skip");
+        goto cleanup;
+      }
+      goto advance;
+    }
+    ++round;
     for (size_t player = 0; player < 2; player++) {
       PGSet const *domain = options->incremental ? &remaining : active;
       /* Removing an opponent attractor leaves an opponent trap: the
@@ -190,6 +229,8 @@ bool pm_solve(PGGame const *game, PGSet const *active, PMOptions const *options,
         goto cleanup;
       }
       bool const found = !pg_set_empty(&result[player].region);
+      event.won[player] = found;
+      event.known_empty[player] = known_empty;
       empty_valid[player] = !found;
       empty_at[player] = parameters;
       if (options->incremental && found) {
@@ -202,6 +243,26 @@ bool pm_solve(PGGame const *game, PGSet const *active, PMOptions const *options,
         /* This removes every newly certified win before the opponent lifts. */
         pg_set_subtract_into(&remaining, &result[player].attracted);
         pg_set_subtract_into(&result[player].attracted, &result[player].region);
+      }
+    }
+    /* Commit evidence only after both passes, verification and removal succeed.
+     * Even's attractor can change the game before Odd's pass. */
+    if (track) {
+      for (size_t p = 0; p < 2; ++p) {
+        if (options->incremental && event.won[p])
+          failed_frontier_reset(&frontier);
+        else if (!event.won[p] && !event.known_empty[p] &&
+                 result[p].active_count) {
+          event.certified_empty[p] = true;
+          failed_frontier_record_empty(&frontier, (PGPlayer)p,
+                                       result[p].parameters.k, parameters.t,
+                                       true);
+        }
+      }
+      if (options->frontier_visit &&
+          !options->frontier_visit(options->search_context, &event)) {
+        pm_error(error, "failed to report a frontier attempt");
+        goto cleanup;
       }
     }
     if (!options->incremental) {
@@ -231,12 +292,30 @@ bool pm_solve(PGGame const *game, PGSet const *active, PMOptions const *options,
     }
     pm_result_destroy(&result[0]);
     pm_result_destroy(&result[1]);
+  advance:
     if (options->fixed) {
       continue;
     }
     if (options->table) {
       if (!options->incremental || before == pg_set_count(&remaining)) {
-        parameter_table_advance(&queue);
+        if (options->attractor_probe && parameters.k == 1 &&
+            parameters.t == 0) {
+          if (!scc_probe_prepare(&probe, &queue, game, &remaining, true)) {
+            pm_error(error, "failed to estimate SCC rank");
+            goto cleanup;
+          }
+          scc_probe_credit(&probe, &queue, &frontier);
+          if (!probe.rejection && options->salvage_gate &&
+              pair_empty(&frontier, probe.candidate))
+            probe.rejection = "already_certified";
+          if (!probe.rejection && options->salvage_gate && !probe.credit[0] &&
+              !probe.credit[1])
+            probe.rejection = "zero_credit";
+          scc_probe_schedule(&probe, &queue);
+          if (options->report_probe)
+            options->report_probe(options->search_context, &probe);
+        } else
+          parameter_table_advance(&queue);
       }
     } else if (options->lexicographic) {
       /* A smaller remaining game may fit the same host. Advance the grid
@@ -273,6 +352,7 @@ bool pm_solve(PGGame const *game, PGSet const *active, PMOptions const *options,
     }
   }
 cleanup:
+  failed_frontier_destroy(&frontier);
   pm_result_destroy(&result[0]);
   pm_result_destroy(&result[1]);
   free(order.predecessors);

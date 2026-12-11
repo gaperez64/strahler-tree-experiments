@@ -1,8 +1,8 @@
 #ifndef PM_LIFT_H
 #define PM_LIFT_H 1
 
-#include "parameter_pair.h"
 #include "pg_attractor.h"
+#include "scc_rank.h"
 
 typedef enum { PM_STRAHLER, PM_SUCCINCT } PMAlgorithm;
 
@@ -31,6 +31,17 @@ typedef struct {
   size_t attempts;
 } PMResult;
 
+/* A skip occupies a queue position but does not increment the round count. */
+typedef struct {
+  PMParameters pair;
+  size_t after;
+  bool skipped;
+  bool won[2];
+  bool known_empty[2];
+  bool certified_empty[2];
+} PMFrontierEvent;
+typedef bool (*PMFrontierVisit)(void *context, PMFrontierEvent const *event);
+
 typedef struct {
   PMParameters parameters;
   /* Lexicographic start; zero k means the default 1. */
@@ -52,6 +63,12 @@ typedef struct {
   bool table;
   /* Precomputed nested table prefix, then the ordinary ratio fallback. */
   bool monotone_table;
+  bool attractor_probe;
+  bool failed_frontier;
+  bool salvage_gate;
+  SCCProbeReport report_probe;
+  PMFrontierVisit frontier_visit;
+  void *search_context;
   bool verify;
   /* Internal differential tests can start cold and observe unselected pairs. */
   bool cold_passes;

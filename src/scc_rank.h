@@ -1,6 +1,7 @@
 #ifndef SCC_RANK_H
 #define SCC_RANK_H 1
 
+#include "parameter_pair.h"
 #include "pg_game.h"
 #include "pg_set.h"
 
@@ -15,9 +16,18 @@ typedef struct {
 
 typedef struct {
   SCCRankEstimate estimate;
+  ParameterPair candidate;
+  char const *rejection;
+  size_t credit[2];
+  bool credit_computed;
+  double seconds;
   size_t k; /* Zero when the stall yields no probe. */
   size_t t;
 } SCCProbe;
+
+typedef void (*SCCProbeReport)(void *context, SCCProbe const *probe);
+void scc_probe_json(FILE *out, SCCProbe const *probe);
+void scc_probe_stats(void *stream, SCCProbe const *probe);
 
 /* Both ranks are zero on an acyclic domain and -1 on allocation failure.
  * A truncated traversal found a cyclic SCC after the sixth cut. */

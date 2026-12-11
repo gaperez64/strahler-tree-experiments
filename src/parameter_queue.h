@@ -141,10 +141,13 @@ static inline void parameter_queue_advance(ParameterQueue *queue) {
 static inline void parameter_table_next(ParameterQueue *queue) {
   queue->ordered_valid = true;
   queue->ordered_prefix = false;
-  if (queue->monotone_table && queue->monotone_prefix != 0) {
+  while (queue->monotone_table && queue->monotone_prefix != 0) {
     unsigned const code = (unsigned)(queue->monotone_prefix & 63);
     queue->monotone_prefix >>= 6;
     queue->ordered = (ParameterPair){.k = code >> 3, .t = code & 7};
+    if (queue->seen[queue->ordered.k * queue->width + queue->ordered.t] & 2) {
+      continue; /* A speculative probe already visited this prefix entry. */
+    }
     queue->ordered_prefix = true;
     return;
   }
@@ -191,10 +194,10 @@ static inline void parameter_table_advance(ParameterQueue *queue) {
   }
 }
 
-[[nodiscard]] static inline bool parameter_table_init(ParameterQueue *queue,
-                                                      size_t const k_max,
-                                                      size_t const t_max,
-                                                      size_t const height) {
+[[nodiscard]] static inline bool parameter_table_setup(ParameterQueue *queue,
+                                                       size_t const k_max,
+                                                       size_t const t_max,
+                                                       size_t const height) {
   if (!parameter_queue_init(queue, k_max, t_max)) {
     return false;
   }
@@ -208,6 +211,16 @@ static inline void parameter_table_advance(ParameterQueue *queue) {
     }
   }
   queue->zero_k = 1;
+  return true;
+}
+
+[[nodiscard]] static inline bool parameter_table_init(ParameterQueue *queue,
+                                                      size_t k_max,
+                                                      size_t t_max,
+                                                      size_t height) {
+  if (!parameter_table_setup(queue, k_max, t_max, height)) {
+    return false;
+  }
   parameter_table_advance(queue);
   return true;
 }
@@ -216,7 +229,7 @@ static inline void parameter_table_advance(ParameterQueue *queue) {
 parameter_monotone_init(ParameterQueue *queue, size_t const k_max,
                         size_t const t_max, size_t const height,
                         bool const skip_chain) {
-  if (!parameter_table_init(queue, k_max, t_max, height)) {
+  if (!parameter_table_setup(queue, k_max, t_max, height)) {
     return false;
   }
   queue->monotone_table = true;

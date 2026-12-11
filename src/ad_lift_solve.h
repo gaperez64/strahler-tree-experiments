@@ -61,6 +61,9 @@ typedef struct {
    * hosts. */
   bool skip_chain;
   bool scc_probe;
+  bool attractor_probe;
+  SCCProbeReport report_probe;
+  void *probe_context;
   /* Skip pairs certified empty on both effective hosts in explicit AD searches.
    */
   bool failed_frontier;

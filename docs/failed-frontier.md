@@ -1,4 +1,4 @@
-# Certified empty hosts in AD search
+# Certified empty hosts in AD and Strahler PM search
 
 `pg2adot --algorithm=lifting --search=ORDER --failed-frontier` can skip a
 pair when both players' hosts have certified empty dominions on the current
@@ -66,3 +66,68 @@ interrupted pass and a reused empty outcome supply no new frontier bits.
 Stats list each skipped pair after the number of completed pair attempts.
 JSON carries the same positions in `frontier_skips`. A trace emits
 `frontier_skipped` in place of all lifting and shaving events for that pair.
+
+## Why Lemma A applies to Strahler PM
+
+Fix the player and the active subgame of one pass. A finite measure is a
+leaf of the canonical host of height `depth + 1`. Its progress constraint
+compares prefixes at the vertex priority. The player's vertices take the
+minimum over active successors, and opponent vertices take the maximum.
+At a strict priority, `strpm_successor` chooses the first leaf with a
+strictly greater prefix, or TOP if there is none. At a nonstrict priority,
+`strpm_truncate` fills the retained prefix with its first canonical suffix.
+This last step matters when the host has several leaves with the same prefix.
+[Scalar successor and truncation](../src/strpm.c#L41-L100).
+[Edge progress and vertex lifting](../src/pm_lift.c#L209-L280).
+
+Start at the first leaf everywhere. If the current labelling lies below a
+valid labelling, every required successor prefix lies below the corresponding
+bound there. Taking the owner's minimum or maximum and choosing the first
+admissible completion preserves that inequality. A strict increase therefore
+stays below every valid labelling. The finite worklist first sweeps all
+active vertices and revisits predecessors of each increase. At an opponent
+vertex, only a successor whose measure increased can raise the maximum.
+At termination
+all constraints hold, which proves leastness. A certified opponent win can
+safely start at TOP in a non-shaving pass: a finite measure there would
+certify a win for this player. The packed kernel uses the same prefix
+comparison, successor and canonical completion. The finite-leaf oracle
+checks the scalar and packed results against synchronous least lifting.
+[Worklist and seeds](../src/pm_lift.c#L384-L480).
+[Packed lifting](../src/strpm_simd.c#L385-L440).
+[Independent oracle](../tests/test_bounded_strpm.py).
+
+A level-preserving ordered embedding preserves these prefix comparisons,
+including strict ones. Hence each nonempty finite PM certificate transfers
+and the target's least labelling finds a finite vertex. This proves Lemma A
+for unfixed Strahler PM, including the original PM parameter order.
+Succinct PM uses a bit budget and has no `U(k,t,h)` search to prune.
+A fixed host has no subsequent candidate. Both modes reject the flag.
+
+PM removes Even's attractor before lifting Odd. After a successful round
+the solver applies the two pass outcomes in that order, clearing both
+frontiers at each actual removal. Thus an empty Odd pass after an Even
+shave can certify hosts on the new residual. The retained identical-host
+shortcut supplies no new evidence. Skips advance the queue without a
+visitor call or a round of measures. Single-player frontier skips are
+deferred: the AD label replay and PM round visitor currently reconstruct
+a pair of player results for every real attempt.
+[PM pass order and frontier updates](../src/pm_solve.c).
+
+## PM salvage credit
+
+At the first empty chain round, the remaining `skip-chain-tab` candidates
+are exactly the positive rectangle with global `k >= 2` and `t >= 1`.
+For each player, count the unvisited candidates whose effective host would
+gain a frontier bit if the probe failed. Exclude the probe host itself,
+including later pairs clamped to that same host: doing its one pass early
+saves no extra lift. Existing frontier bits also earn zero. The two
+numbers count baseline player passes. Actual pruning still requires both
+players to be certified on the same residual.
+
+With `--salvage-gate`, zero total credit rejects the probe. For example,
+after a chain stall a failed `(2,1)` cannot eliminate a fresh higher-rank
+host. A failed `(4,3)` can eliminate `(3,1)` and `(2,2)`. The gate only
+decides whether to try the probe. A zero-credit host can still solve the
+game, and the table can still select it later.
+[Credit and queue insertion](../src/scc_probe.c).

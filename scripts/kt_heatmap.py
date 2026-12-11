@@ -55,7 +55,7 @@ def commands(backends=BACKENDS):
     result = {}
     for name in (*backends, 'zielonka'):
         order = ORDERS.get(name)
-        base = name.replace('-frontier+iter', '+iter')
+        base = name.replace('-frontier-salvage+iter', '+iter').replace('-frontier+iter', '+iter')
         base = base.replace('-' + order, '') if order else base
         b = specs['pm-strahler+iter' if name == 'pm-strahler-adaptive+iter' else base]
         flags = list(b.options)
@@ -65,6 +65,8 @@ def commands(backends=BACKENDS):
             flags.append('--search=lexicographic')
         if name in kt_maps.FRONTIER:
             flags.append('--failed-frontier')
+        if name == kt_maps.SALVAGE:
+            flags.append('--salvage-gate')
         if name.startswith('lifting'):
             flags.append(f'--max-host-leaves={keiren.MAX_HOST_LEAVES}')
         result[name] = [b.binary, *flags, '--format=stats']
@@ -212,9 +214,11 @@ def stats_summary(name, path, outcome, vertices, command=()):
     k_field = 'k' if pm else 'K'
     fields = ('k', 't', 'depth') if pm else ('H', 'K', 't')
     parameters, won, rounds = {}, [0, 0], []
-    scc = SKIP_CHAIN.get(name) == 'skip-chain-scc'
+    scc = name in kt_maps.SCC
     probe_fields = {'scc_probe': None} if scc else {}
     frontier = name in kt_maps.FRONTIER or '--failed-frontier' in command
+    if name in SKIP_CHAIN and '--search' not in _frontier.host_options(command):
+        command = [*command, *commands([name])[name]]
     skip_count = None
     skips = []
     attempts = []
@@ -227,19 +231,21 @@ def stats_summary(name, path, outcome, vertices, command=()):
                 continue
             label, _, body = line.partition(': ')
             if label == 'failed-frontier':
-                if not frontier:
-                    raise ValueError('Unexpected failed-frontier diagnostics')
                 if match := re.fullmatch(r'skipped k=(\d+) t=(\d+) after=(\d+)\n', body):
-                    if int(match[3]) != len(attempts) or not rounds:
+                    if not frontier or int(match[3]) != len(attempts) or not rounds:
                         raise ValueError('Invalid round history: frontier skip position')
                     pair = [int(match[1]), int(match[2])]
                     skips.append(dict(after=len(attempts), pair=pair))
                     rounds.append((pair, None))
                 else:
+                    if not (frontier or scc):
+                        raise ValueError('Unexpected failed-frontier diagnostics')
                     values = dict(re.findall(r'(\w+)=(\d+)', body))
                     if skip_count is not None or 'frontier_skipped_pairs' not in values:
                         raise ValueError('Invalid failed-frontier summary')
                     skip_count = int(values['frontier_skipped_pairs'])
+                    if kt_maps.FRONTIER_COUNTS <= values.keys():
+                        probe_fields.update({key: int(values[key]) for key in kt_maps.FRONTIER_COUNTS})
                 continue
             if label == 'scc-rank':
                 match = re.fullmatch(r'r=(\d+) probe=(?:none|\((\d+),(\d+)\))'
@@ -254,10 +260,20 @@ def stats_summary(name, path, outcome, vertices, command=()):
                                         scc_raw_truncated=match[5] == '1', scc_attractor_truncated=match[6] == '1')
                     kt_maps.check_scc_estimate(probe_fields)
                 continue
-            if (scc or frontier) and label == 'lifting' and 'height=' in body:
+            if label == 'scc-decision':
+                decision = json.loads(body)
+                if (not isinstance(decision, dict) or rank is None or 'scc_probe_candidate' in probe_fields or
+                        decision.keys() != kt_maps.SCC_ESTIMATE_FIELDS | kt_maps.DECISION_FIELDS or
+                        any(probe_fields.get(key) != decision[key] for key in kt_maps.SCC_ESTIMATE_FIELDS) or
+                        probe_fields['scc_probe'] != decision['scc_probe_selected']):
+                    raise ValueError('Invalid SCC decision')
+                _frontier.check_probe_fields(decision, pm)
+                probe_fields.update(decision)
+                continue
+            if (scc or frontier) and label in ('lifting', 'strahler') and 'height=' in body:
                 values = dict(re.findall(r'(\w+)=(\w+)', body))
                 bounds = [int(values['height']), int(values['t_full'])]
-                if frontier and 'odd_height' in values:
+                if (pm or frontier) and 'odd_height' in values:
                     bounds.append(int(values['odd_height']))
                 continue
             if label == 'Lexicographic search':
@@ -288,10 +304,15 @@ def stats_summary(name, path, outcome, vertices, command=()):
                 if name != 'zielonka':
                     parameters[side] = {key: int(values[key]) for key in fields}
                 if pm:
+                    if i == 0:
+                        even_before = won[0]
                     won[i] += int(values['non_top']) + int(values['attracted'])
                     if iterative and side == 'odd':
                         total = sum(won)
-                        rounds.append((joint_pair(parameters, k_field), total - accounted))
+                        pair = joint_pair(parameters, k_field)
+                        rounds.append((pair, total - accounted))
+                        if frontier:
+                            attempts.append([*pair, won[0] != even_before, int(values['non_top']) != 0])
                         accounted = total
                 elif not iterative:
                     won[i] = int(values.get('region', values.get('dominion')))
@@ -308,15 +329,21 @@ def stats_summary(name, path, outcome, vertices, command=()):
         rounds = lexicographic_rounds(rounds)
     if scc:
         k_cap, leaf_limit = kt_maps.ad_host_caps(command)
+        if pm:
+            leaf_limit = None
         probe = probe_fields['scc_probe']
         # We check consistency without recomputing rank, so probe=none fits the same history
         # when the probe is the first table pair after the chain (such as (2,1) with --tree-k=2).
         if probe is not None:
             t_max = vertices.bit_length() - 1 if vertices is not None else None
             height, reported_t = bounds[:2] if bounds else (None, t_max)
+            if pm and bounds:
+                height = max(bounds[0], bounds[2])
             if bounds and t_max is not None and bounds[1] != t_max:
                 raise ValueError('SCC schedule bounds differ from vertex count')
-            if not kt_maps.valid_scc_probe(probe, (rank,), height, reported_t, k_cap, leaf_limit):
+            selected_rank = probe_fields.get('scc_attractor_rank') if SKIP_CHAIN[name] == kt_maps.ATTRACTOR else rank
+            if selected_rank is None or not kt_maps.valid_scc_probe(probe, (selected_rank,), height, reported_t,
+                                                                    k_cap, leaf_limit):
                 raise ValueError('SCC probe differs from the capped rank')
     if scc or frontier:
         seen = set()
@@ -331,6 +358,11 @@ def stats_summary(name, path, outcome, vertices, command=()):
     if frontier:
         if finished and skip_count != len(skips):
             raise ValueError('Missing failed-frontier diagnostics')
+        if not finished and skip_count != len(skips):
+            # AD prints totals before listing its rounds. A partial stream
+            # supports only the skip events that arrived before interruption.
+            for key in kt_maps.FRONTIER_COUNTS:
+                probe_fields.pop(key, None)
         # Journals store distinct pairs. A productive repeat is another real
         # round at the same pair and does not advance this index.
         used = set()
@@ -341,11 +373,13 @@ def stats_summary(name, path, outcome, vertices, command=()):
             else:
                 used.add(tuple(pair))
         probe_fields['frontier_skips'] = journal_skips
-        if journal_skips:
+        if journal_skips or (pm and attempts):
             odd = parameters.get('odd', {}).get('H', bounds[2] if bounds and len(bounds) == 3 else None)
             if not bounds or odd is None:
                 raise ValueError('Invalid round history: missing frontier heights')
-            _frontier.check_skips(attempts, skips, (bounds[0], odd), bounds[1], command, shaving=True)
+            _frontier.check_skips(attempts, skips, (bounds[0], odd), bounds[1], command, shaving=True, pm=pm,
+                                  decision=probe_fields if 'scc_probe_candidate' in probe_fields else None,
+                                  legacy_probe=probe_fields.get('scc_probe'))
             probe_fields['frontier_attempts'] = attempts
         rounds = [(pair, n) for pair, n in rounds if n is not None]
     if not finished:
@@ -427,7 +461,7 @@ def solve(name, command, game, directory, seconds, vertices, check, file_limit, 
             try:
                 row.update(stats_summary(name, err, row['outcome'], vertices, command))
             except (KeyError, ValueError) as error:
-                if row['outcome'] in ('complete', 'partial') or SKIP_CHAIN.get(name) == 'skip-chain-scc':
+                if row['outcome'] in ('complete', 'partial') or name in kt_maps.SCC:
                     row.update(outcome='stats error', detail=str(error))
         return row
     except InterruptedError:
@@ -718,6 +752,7 @@ def collect(args, stream, work, check):
                   collector_sha256={p.name: sha256(p) for p in (Path(__file__), Path(keiren.__file__),
                                                                Path(decomp.__file__), Path(kt_maps.__file__),
                                                                Path(family_pair_plan.__file__), Path(_frontier.__file__),
+                                                               ROOT / 'python/strahler/_parameter_order.py',
                                                                Path(gen_host_order.__file__))})
     if args.set == 'syntcomp':
         manifest = json.loads((ROOT / 'jupyter-examples/cabp/manifest.json').read_bytes())

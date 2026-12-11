@@ -480,8 +480,25 @@ standard input. The default algorithm is attractor-decomposition lifting.
   or `null` if no probe ran. An incomplete stats stream can also supply
   `schedule_bounds` as `[height, t_full]` for checking its recorded rounds.
   [Rank calculation](incremental-t.md#scc-rank-probe).
+- `--search=skip-chain-scc-attractor --iter-shave` uses the SCC-local
+  attractor rank for that same decision in independent AD and Strahler PM.
+  Both ranks and both truncation flags are recorded at a stall, including
+  ranks below two. PM accepts `--salvage-gate` with this order. A candidate
+  that is already tried or certified, or earns zero total salvage credit,
+  gives way to the next table entry. PM uses its implicit measure hosts
+  with the usual per-player depth caps. AD retains its host leaf limit.
+  The `scc-decision` stats line and AD trace phase carry the clamped
+  candidate, selected pair, rejection reason and preprocessing seconds.
+  PM reports salvage credit as [Even, Odd]. AD leaves this field null.
+  The counters distinguish newly certified empty passes, identical-host
+  reuses, skipped pairs and the player passes omitted by those skips.
+  A skipped pair contributes two omitted passes.
+  The optional heat-map variants are `lifting-skip-chain-scc-attractor+iter`,
+  `lifting-skip-chain-scc-attractor-frontier+iter` and
+  `pm-strahler-skip-chain-scc-attractor-frontier-salvage+iter`.
+  [PM proof and gate](failed-frontier.md#why-lemma-a-applies-to-strahler-pm).
 - `--failed-frontier` enables whole-pair skipping for non-symmetric AD with
-  an explicit search order. Stats and traces identify certified skips. The
+  an explicit search order and for unfixed Strahler PM. Stats and traces identify certified skips. The
   heat-map backends `lifting-skip-chain-scc-frontier+iter` and
   `lifting-skip-chain-tab-frontier+iter` keep actual attempts in `pairs_used`.
   Each journal entry in `frontier_skips` gives the skipped pair and the number

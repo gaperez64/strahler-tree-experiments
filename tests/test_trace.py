@@ -60,8 +60,10 @@ def run(binary, checker, game, options, directory, counting=None):
         print(f'counting invariance times: {game.name} {options} '
               f'untraced={cold_seconds:.3f}s '
               f'observed={time.monotonic() - started:.3f}s', flush=True)
-    assert (cold.returncode, cold.stdout, cold.stderr) == (
-        observed.returncode, observed.stdout, observed.stderr), (game, options, cold.returncode, observed.returncode, cold.stderr, observed.stderr)
+    def counts(stderr):
+        return re.sub(rb'("scc_prepass_seconds":)[0-9.]+', rb'\g<1>0', stderr)
+    assert (cold.returncode, cold.stdout, counts(cold.stderr)) == (
+        observed.returncode, observed.stdout, counts(observed.stderr)), (game, options, cold.returncode, observed.returncode, cold.stderr, observed.stderr)
     if counting is not None and (game.name == 'thesis_f4.pg' or
                                 (game.name == 'cabp_swp.ehoa.pg' and '--adaptive-t' in options)):
         assert cold.returncode == 0, cold.stderr
@@ -123,8 +125,10 @@ def test_scc_probe_replay(tmp_path):
     build = Path(os.environ.get('STRAHLER_BUILD_DIR', ROOT / 'build'))
     for fixture, caps in [('disagree_lifting_strahler.pg', []),
                           ('shave_strahler_three.pg', ['--tree-k=2'])]:
-        assert run(build / 'pg2adot', build / 'trace_check', ROOT / 'tests/games' / fixture,
-                   ['--search=skip-chain-scc', '--iter-shave', *caps], tmp_path) is not None
+        for order in ('skip-chain-scc', 'skip-chain-scc-attractor'):
+            for frontier in ([], ['--failed-frontier']):
+                assert run(build / 'pg2adot', build / 'trace_check', ROOT / 'tests/games' / fixture,
+                           ['--search=' + order, '--iter-shave', *caps, *frontier], tmp_path) is not None
 
 
 def figure_state(binary, directory):

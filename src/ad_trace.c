@@ -256,6 +256,10 @@ bool ad_trace_json_event(void *context, ADTraceEvent const *event) {
     json_string(stream, event->name);
     fprintf(stream, ",\"value\":%zu,\"vertices\":", event->to);
     json_set(&(JSONWriter){stream, writer->game}, event->vertices);
+    if (event->probe != nullptr) {
+      fputs(",\"probe\":", stream);
+      scc_probe_json(stream, event->probe);
+    }
     if (event->round_pair != nullptr) {
       fprintf(stream, ",\"round_pair\":[%zu,%zu]", event->round_pair->k,
               event->round_pair->t);
@@ -269,6 +273,10 @@ bool ad_trace_json_event(void *context, ADTraceEvent const *event) {
     }
     break;
   case AD_TRACE_RESULT:
+    if (event->frontier_counts != nullptr) {
+      fputc(',', stream);
+      frontier_counts_json(stream, *event->frontier_counts);
+    }
     fputs(",\"initial_won\":[", stream);
     json_set(&(JSONWriter){stream, writer->game}, writer->initial_won);
     fputc(',', stream);

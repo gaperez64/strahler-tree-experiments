@@ -70,7 +70,7 @@ static void usage(FILE *out, char *argv[]) {
           "  --adaptive-t=incremental                    Same as "
           "--adaptive-t (kept as an alias)\n"
           "  --search=lexicographic|ratio|table|monotone-tab|skip-chain|"
-          "skip-chain-tab|skip-chain-scc\n"
+          "skip-chain-tab|skip-chain-scc|skip-chain-scc-attractor\n"
           "      Select the adaptive parameter order. Skip-chain orders "
           "require --iter-shave.\n"
           "  --start-k=K                                 First lexicographic K "
@@ -242,21 +242,6 @@ static void write_lifting_stats(CLIIO *io, ADLiftSolveStats const *stats,
                                 ADLiftOptions const *options,
                                 ADResult const *result, char const *search) {
   char const *name = options->symmetric ? "lifting-sym" : "lifting";
-  SCCProbe const *probe = &stats->probe;
-  SCCRankEstimate const *estimate = &probe->estimate;
-  /* A stalled nonempty total subgame always contains a cycle. */
-  if (estimate->raw_rank > 0) {
-    fprintf(io->err, "scc-rank: r=%d probe=", estimate->raw_rank);
-    if (probe->k) {
-      fprintf(io->err, "(%zu,%zu)", probe->k, probe->t);
-    } else {
-      fputs("none", io->err);
-    }
-    fprintf(io->err,
-            " attractor_rank=%d raw_truncated=%d attractor_truncated=%d\n",
-            estimate->attractor_rank, estimate->raw_truncated,
-            estimate->attractor_truncated);
-  }
   fprintf(io->err, "%s: vertices=%zu t_full=%zu result=%s", name,
           stats->vertices, stats->t_full, result_kind(result));
   if (options->scc_probe || options->failed_frontier) {
@@ -270,13 +255,12 @@ static void write_lifting_stats(CLIIO *io, ADLiftSolveStats const *stats,
     fprintf(io->err, " odd_height=%zu", stats->player[PG_ODD].height);
   }
   fputc('\n', io->err);
-  if (options->failed_frontier) {
-    fprintf(io->err,
-            "failed-frontier: certified_empty_passes=%zu "
-            "frontier_skipped_pairs=%zu frontier_skipped_player_passes=%zu "
-            "known_empty_passes=%zu\n",
-            stats->certified_empty_passes, result->frontier_skip_count,
-            2 * result->frontier_skip_count, stats->known_empty_passes);
+  if (options->failed_frontier || options->scc_probe) {
+    frontier_counts_stats(
+        io->err,
+        (FrontierCounts){.certified_empty = stats->certified_empty_passes,
+                         .known_empty = stats->known_empty_passes,
+                         .skipped_pairs = result->frontier_skip_count});
   }
   if (options->iter_shave) {
     fprintf(io->err, "iter-shave: rounds=%zu\n", stats->iterations);
@@ -590,7 +574,10 @@ int pg2adot_command(int argc, char *argv[], CLIIO *io) {
     case OPTION_SEARCH: {
       search = parser.argument;
       bool const skip_chain = strcmp(search, "skip-chain") == 0;
-      lift_options.scc_probe = strcmp(search, "skip-chain-scc") == 0;
+      lift_options.attractor_probe =
+          strcmp(search, "skip-chain-scc-attractor") == 0;
+      lift_options.scc_probe =
+          lift_options.attractor_probe || strcmp(search, "skip-chain-scc") == 0;
       bool const skip_chain_tab = strcmp(search, "skip-chain-tab") == 0;
       lift_options.lexicographic =
           skip_chain || strcmp(search, "lexicographic") == 0;
@@ -954,6 +941,10 @@ int pg2adot_command(int argc, char *argv[], CLIIO *io) {
     }
   } else {
     ADLiftError lift_error = {0};
+    if (print_stats) {
+      lift_options.report_probe = scc_probe_stats;
+      lift_options.probe_context = io->err;
+    }
     if (!ad_lift_solve(&game, domain, &lift_options, &result, &lift_stats,
                        &lift_error)) {
       fprintf(io->err, "Solver failed: %s\n", lift_error.message);
@@ -1133,7 +1124,12 @@ int pg2adot_command(int argc, char *argv[], CLIIO *io) {
           }
         }
       }
-      wrote = fprintf(io->out, "],\"budget_exhausted\":%s}\n",
+      fputc(']', io->out);
+      if (lift_stats.probe.estimate.raw_rank) {
+        fputs(",\"scc_decision\":", io->out);
+        scc_probe_json(io->out, &lift_stats.probe);
+      }
+      wrote = fprintf(io->out, ",\"budget_exhausted\":%s}\n",
                       lift_stats.budget_exhausted ? "true" : "false") >= 0 &&
               wrote;
     }

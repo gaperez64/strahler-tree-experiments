@@ -106,6 +106,12 @@ timeout to a 57-second solve, while an empty low probe cost PM a full extra
 pass on Keiren games. The heat-map backend is `lifting-skip-chain-scc+iter`.
 [Search details](docs/incremental-t.md#scc-rank-probe).
 
+The experimental `--search=skip-chain-scc-attractor --iter-shave` uses the
+SCC-local attractor rank in either independent AD or Strahler PM. Add
+`--failed-frontier` to skip pairs already certified empty for both players.
+PM also accepts `--salvage-gate` to reject a probe whose failure could save
+no further baseline passes. [Frontier proof and gate](docs/failed-frontier.md).
+
 ## Python and notebooks
 
 The [Jupyter notebooks](jupyter-examples/README.md) show how to build games,

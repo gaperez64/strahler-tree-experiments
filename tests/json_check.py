@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'python'))
-from strahler._frontier import check_skips
+from strahler._frontier import check_probe_fields, check_skips
 
 
 def natural(value):
@@ -110,7 +110,8 @@ def frontier_history(value, options):
     n = value['game']['vertices'] - sum(map(len, value['initial_won']))
     heights = [p['H'] for p in value['parameters']]
     try:
-        check_skips(attempts, skips, heights, n.bit_length() - 1, options, shaving=shaving)
+        check_skips(attempts, skips, heights, n.bit_length() - 1, options, shaving=shaving,
+                    decision=value.get('scc_decision'))
     except ValueError as error:
         raise AssertionError(str(error)) from error
     terminal_skip = skips and skips[-1]['after'] == len(attempts)
@@ -142,12 +143,16 @@ def document(value):
                 fields.insert(-1, 'frontier_attempts')
             fields.insert(-1, 'frontier_skips')
             frontier_history(value, options)
+        if 'scc_decision' in value:
+            check_probe_fields(value['scc_decision'], False)
         if 'round_pairs' in value:
             fields.insert(-1, 'round_pairs')
             assert isinstance(value['round_pairs'], list)
             for attempt in value['round_pairs']:
                 pair(attempt, natural)
                 assert attempt[0] >= 1
+        if 'scc_decision' in value:
+            fields.insert(-1, 'scc_decision')
         assert list(value)[4:] == fields
         pair(value['initial_won'], ids)
         result(value)
@@ -173,7 +178,50 @@ def document(value):
             assert list(value)[4:] == ['tree'] and value['tree'] is not None
             prefix(value['tree'])
         else:
-            assert list(value)[4:] == ['game', 'rounds']
+            fields = ['game', 'rounds']
+            if '--failed-frontier' in value['options']:
+                fields += ['schedule_bounds', 'frontier_attempts', 'frontier_skips', 'certified_empty_passes',
+                           'frontier_skipped_pairs', 'frontier_skipped_player_passes', 'known_empty_passes']
+                even, t, odd = value['schedule_bounds']
+                skips, attempts = value['frontier_skips'], value['frontier_attempts']
+                assert value['frontier_skipped_pairs'] == len(skips)
+                assert value['frontier_skipped_player_passes'] == 2 * len(skips)
+                assert even >= 1 and odd in (even, even + 1)
+                rounds = value['rounds']
+                assert rounds and all(1 <= row['round'] <= len(attempts) for row in rounds)
+                if '--iter-shave' in value['options']:
+                    assert [row['round'] for row in rounds] == list(range(1, len(attempts) + 1))
+                for row in rounds:
+                    k, budget, *won = attempts[row['round'] - 1]
+                    for p, tree in enumerate(row['trees']):
+                        if tree is None:  # Single-player presentation.
+                            continue
+                        params = tree['parameters']
+                        assert [even, odd][p] == params['depth'] + 1
+                        assert (params['k'], params['t']) == (min(k, params['depth'] + 1), budget)
+                        assert bool(tree['tree']) == won[p]
+                trees = rounds[0]['trees']
+                active = (value['game']['vertices'] - sum(len(tree['shaved']) for tree in trees)
+                          if all(trees) else None)
+                if active is not None:
+                    assert t == max(0, active.bit_length() - 1)
+                # When a player is hidden, the first complete, empty pair also
+                # identifies a residual solved entirely by preprocessing.
+                empty = rounds[0]['complete'] and rounds[0]['round'] == 1 and not any(attempts[0][2:])
+                if active == 0 or empty:
+                    assert t == 0
+                    assert not skips and len(attempts) == 1 and attempts[0][2:] == [False, False]
+                    counts = (0, 0)
+                else:
+                    counts = check_skips(attempts, skips, (even, odd), t, value['options'], pm=True,
+                                         shaving='--iter-shave' in value['options'], complete=rounds[-1]['complete'],
+                                         decision=value.get('scc_decision'))
+                for key, count in zip(('certified_empty_passes', 'known_empty_passes'), counts):
+                    assert type(value[key]) is int and value[key] == count
+            if 'scc_decision' in value:
+                fields += ['scc_decision']
+                check_probe_fields(value['scc_decision'], True)
+            assert list(value)[4:] == fields
             assert isinstance(value['rounds'], list) and value['rounds']
             previous = 0
             for round_ in value['rounds']:
