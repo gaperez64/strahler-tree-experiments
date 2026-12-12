@@ -493,6 +493,11 @@ static void test_materialize_rejects_empty_core(void) {
   ADNode *root = nullptr;
   assert(!ad_lift_materialize(&game, &host, &labelling, &root, &error));
   assert(root == nullptr && strstr(error.message, "empty child core"));
+  /* The first child position cannot follow the end of the root interval. */
+  labels[0] = host.nodes[0].minus_inf;
+  host.nodes[0].after = host.nodes[0].minus_inf;
+  assert(!ad_lift_materialize(&game, &host, &labelling, &root, &error));
+  assert(root == nullptr && strstr(error.message, "invalid host interval"));
   assert(!ad_lift_materialize(&game, nullptr, &labelling, &root, &error));
   pg_set_destroy(&labelling.dominion);
 

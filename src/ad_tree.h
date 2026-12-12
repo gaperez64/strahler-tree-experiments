@@ -136,7 +136,7 @@ typedef struct {
 
 [[nodiscard]] ADNode *ad_node_create(PGPlayer player, uint64_t priority_bound,
                                      size_t vertex_count);
-void ad_node_destroy(ADNode *node);
+void ad_node_destroy(ADNode *root);
 
 /* On success, ownership of all fields in child moves into parent. */
 [[nodiscard]] bool ad_node_append_child(ADNode *parent, ADChild *child);

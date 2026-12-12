@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -154,6 +155,14 @@ static void test_rejections(void) {
   reject("0|0,1|");
   reject("0,1|0|");
   reject("0| trailing");
+
+  OrderedTreeChild child = {0};
+  OrderedTreeNode root = {.child_count = 1, .children = &child};
+  assert(ordered_tree_height(&root) == SIZE_MAX);
+  FILE *stream = tmpfile();
+  assert(stream != nullptr);
+  assert(!ordered_tree_write_leaf_stream(stream, &root));
+  assert(fclose(stream) == 0);
 }
 
 int main(void) {

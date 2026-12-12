@@ -357,14 +357,14 @@ static bool solve(PGGame const *game, PGSet const *domain, uint64_t bound,
       break;
     case FRAME_DONE:
     case FRAME_ERROR: {
-      Frame *parent = frame->parent;
       clear_frame(frame);
-      if (parent == nullptr) {
+      if (frame == &root) {
         if (state == FRAME_ERROR) {
           ad_result_destroy(result);
         }
         return state == FRAME_DONE;
       }
+      Frame *parent = frame->parent;
       free(frame);
       frame = parent;
       if (state == FRAME_DONE) {

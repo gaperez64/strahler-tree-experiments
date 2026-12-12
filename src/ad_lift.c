@@ -724,6 +724,10 @@ static ADNode *materialize_tree(Materializer const *materializer) {
                  lower_bound(materializer, host->nodes[0].minus_inf + 1),
                  lower_bound(materializer, host->nodes[0].after)};
   for (;;) {
+    if (frame.next > frame.end || frame.end > materializer->count) {
+      lift_error(materializer->error, "invalid host interval");
+      goto failure;
+    }
     if (frame.next == frame.end) {
       if (!depth) {
         break;

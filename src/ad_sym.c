@@ -693,14 +693,14 @@ static bool solve(Sym *state, PGSet *domain, PGPlayer player, size_t node,
           step = SYM_ERROR;
         }
       }
-      SymFrame *parent = frame->parent;
       pg_set_destroy(&frame->target);
       pg_set_destroy(&frame->top);
       pg_set_destroy(&frame->subgame);
       pg_set_destroy(&frame->side);
-      if (parent == nullptr) {
+      if (frame == &root) {
         return step == SYM_DONE;
       }
+      SymFrame *parent = frame->parent;
       free(frame);
       frame = parent;
       if (step == SYM_DONE) {

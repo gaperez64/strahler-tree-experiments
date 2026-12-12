@@ -60,9 +60,12 @@ void ad_trace_host_event(ADTrace *trace, ADLiftTree const *host, size_t node,
   size_t *indices[2] = {0};
   for (size_t i = 0; i < 2 && trees[i]; i++) {
     size_t depth = host_depth(trees[i], nodes[i]);
-    if (depth && !(indices[i] = calloc(depth, sizeof(size_t)))) {
-      trace->failed = true;
-      break;
+    if (depth) {
+      indices[i] = calloc(depth, sizeof(*indices[i]));
+      if (indices[i] == nullptr) {
+        trace->failed = true;
+        break;
+      }
     }
     ADTracePath path = host_path(trees[i], nodes[i], indices[i], depth);
     if (i == 0) {
@@ -104,7 +107,7 @@ void ad_trace_tree(ADTrace *trace, PGGame const *game, PGSet const *outer,
   for (ADWalk walk = {.node = root}; walk.node && !trace->failed;
        ad_walk_next(&walk, root)) {
     if (walk.exiting) {
-      if (walk.node != root) {
+      if (length > path.length) {
         length--;
       }
       continue;

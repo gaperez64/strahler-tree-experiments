@@ -294,11 +294,11 @@ static bool check_deep_path(void *context, ADTraceEvent const *event) {
 
 static void deep_paths(void) {
   enum { depth = 1536 };
+  uint64_t const bound = UINT64_C(2) * depth;
   size_t longest = 0;
   ADTrace trace = {.callback = check_deep_path, .context = &longest};
   ADLiftTree host = {0};
-  assert(ad_lift_tree_build_full(1, depth + 1, PG_EVEN, 2 * depth, &host,
-                                 nullptr));
+  assert(ad_lift_tree_build_full(1, depth + 1, PG_EVEN, bound, &host, nullptr));
   ad_trace_label(&trace, &host, 0, depth, AD_POS_REGULAR, AD_TRACE_LABELS, 0,
                  0);
   assert(!trace.failed && longest == depth);
@@ -309,7 +309,7 @@ static void deep_paths(void) {
   assert(pg_set_init(&domain, 1));
   pg_set_fill(&domain);
   ADResult result = {0};
-  assert(zielonka_decompose(&game, &domain, 2 * depth, &result, nullptr));
+  assert(zielonka_decompose(&game, &domain, bound, &result, nullptr));
   longest = 0;
   ad_trace_tree(&trace, &game, &domain, &domain, result.decomposition[0],
                 (ADTracePath){0});

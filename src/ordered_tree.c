@@ -439,7 +439,8 @@ bool ordered_tree_dimensions(OrderedTreeNode const *root, size_t *height,
     root = parent->node->children[parent->next++].child;
   }
   free(stack);
-  return true;
+  /* A null child ends the traversal with its parents still on the stack. */
+  return depth == 0;
 failure:
   free(stack);
   return false;
@@ -489,9 +490,11 @@ bool ordered_tree_write_leaf_stream(FILE *out, OrderedTreeNode const *root) {
   if (height == SIZE_MAX || height > SIZE_MAX / sizeof(char const *)) {
     return false;
   }
-  char const **path =
-      height == 0 ? nullptr : (char const **)malloc(height * sizeof(*path));
-  if (height != 0 && path == nullptr) {
+  if (height == 0) {
+    return !root->is_leaf || fputc('|', out) != EOF;
+  }
+  char const **path = (char const **)malloc(height * sizeof(*path));
+  if (path == nullptr) {
     return false;
   }
   bool const succeeded = write_paths(out, root, path, 0);

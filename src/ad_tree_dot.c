@@ -46,6 +46,15 @@ static void ranks_destroy(ADDotRanks *ranks) {
   *ranks = (ADDotRanks){0};
 }
 
+static char *copy_identifier(char const *identifier) {
+  size_t const size = strlen(identifier) + 1;
+  char *copy = malloc(size);
+  if (copy != nullptr) {
+    memcpy(copy, identifier, size);
+  }
+  return copy;
+}
+
 [[nodiscard]] static bool ranks_add(ADDotRanks *ranks, bool const below_zero,
                                     uint64_t const level,
                                     char const *identifier) {
@@ -79,12 +88,10 @@ static void ranks_destroy(ADDotRanks *ranks) {
     target->identifiers = (char **)growth.data;
     target->identifier_capacity = growth.capacity;
   }
-  size_t const length = strlen(identifier);
-  char *copy = malloc(length + 1);
+  char *copy = copy_identifier(identifier);
   if (copy == nullptr) {
     return false;
   }
-  memcpy(copy, identifier, length + 1);
   target->identifiers[target->identifier_count++] = copy;
   return true;
 }
@@ -542,7 +549,7 @@ static bool write_tree(FILE *out, PGGame const *game, PGSet const *domain,
                        ADNode const *root, char const *root_id, ADDotView view,
                        ADDotLabels labels, size_t max_items, bool partial,
                        PGPriorityMap const *priority_map, ADDotRanks *ranks) {
-  char *identifier = strdup(root_id);
+  char *identifier = copy_identifier(root_id);
   if (!identifier) {
     return false;
   }
