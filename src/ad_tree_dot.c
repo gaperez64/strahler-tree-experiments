@@ -46,6 +46,15 @@ static void ranks_destroy(ADDotRanks *ranks) {
   *ranks = (ADDotRanks){0};
 }
 
+static char *copy_identifier(char const *identifier) {
+  size_t const size = strlen(identifier) + 1;
+  char *copy = malloc(size);
+  if (copy != nullptr) {
+    memcpy(copy, identifier, size);
+  }
+  return copy;
+}
+
 [[nodiscard]] static bool ranks_add(ADDotRanks *ranks, bool const below_zero,
                                     uint64_t const level,
                                     char const *identifier) {
@@ -79,12 +88,10 @@ static void ranks_destroy(ADDotRanks *ranks) {
     target->identifiers = (char **)growth.data;
     target->identifier_capacity = growth.capacity;
   }
-  size_t const length = strlen(identifier);
-  char *copy = malloc(length + 1);
+  char *copy = copy_identifier(identifier);
   if (copy == nullptr) {
     return false;
   }
-  memcpy(copy, identifier, length + 1);
   target->identifiers[target->identifier_count++] = copy;
   return true;
 }
@@ -497,21 +504,6 @@ write_jurdzinski_node(FILE *out, PGGame const *game, PGSet const *outer,
     }
   }
 
-  for (size_t index = 0; index < node->child_count; index++) {
-    ADChild const *child = node->children + index;
-    char *child_id = child_identifier(identifier, index);
-    bool const succeeded =
-        child_id != nullptr &&
-        write_jurdzinski_node(out, game, &child->attractor, &child->trap,
-                              child->subtree, child_id, labels, max_items,
-                              false, false, ranks);
-    free(child_id);
-    if (!succeeded) {
-      ad_tree_relative_parts_destroy(&parts);
-      return false;
-    }
-  }
-
   ad_tree_relative_parts_destroy(&parts);
   return true;
 }
@@ -534,31 +526,67 @@ write_node(FILE *out, PGGame const *game, PGSet const *domain,
     return false;
   }
 
-  for (size_t index = 0; index < node->child_count; index++) {
-    ADChild const *child = node->children + index;
-    char *child_id = child_identifier(identifier, index);
-    if (child_id == nullptr ||
-        fprintf(out, "  %s -> %s", identifier, child_id) < 0 ||
-        (labels != AD_DOT_LABEL_NONE &&
-         (fputs(" [label=", out) < 0 ||
-          !(view == AD_DOT_VIEW_CLASSIC
-                ? write_classic_edge_label(out, game, child, index, labels,
-                                           max_items)
-                : write_tree_relative_edge_label(out, game, child, index,
-                                                 labels, max_items)) ||
-          fputc(']', out) == EOF)) ||
-        fputs(";\n", out) < 0 ||
-        !write_node(out, game,
-                    view == AD_DOT_VIEW_CLASSIC ? &child->trap
-                                                : &child->attractor,
-                    &child->trap, child->subtree, child_id, view, labels,
-                    max_items, false, false, priority_map)) {
-      free(child_id);
-      return false;
-    }
-    free(child_id);
-  }
   return true;
+}
+
+static bool write_edge(FILE *out, PGGame const *game, ADChild const *child,
+                       size_t index, const char *identifier,
+                       const char *child_id, ADDotView view, ADDotLabels labels,
+                       size_t max_items) {
+  return !(fprintf(out, "  %s -> %s", identifier, child_id) < 0 ||
+           (labels != AD_DOT_LABEL_NONE &&
+            (fputs(" [label=", out) < 0 ||
+             !(view == AD_DOT_VIEW_CLASSIC
+                   ? write_classic_edge_label(out, game, child, index, labels,
+                                              max_items)
+                   : write_tree_relative_edge_label(out, game, child, index,
+                                                    labels, max_items)) ||
+             fputc(']', out) == EOF)) ||
+           fputs(";\n", out) < 0);
+}
+
+static bool write_tree(FILE *out, PGGame const *game, PGSet const *domain,
+                       ADNode const *root, char const *root_id, ADDotView view,
+                       ADDotLabels labels, size_t max_items, bool partial,
+                       PGPriorityMap const *priority_map, ADDotRanks *ranks) {
+  char *identifier = copy_identifier(root_id);
+  if (!identifier) {
+    return false;
+  }
+  bool ok = true;
+  for (ADWalk walk = {.node = root}; walk.node && ok;
+       ad_walk_next(&walk, root)) {
+    ADNode const *node = walk.node;
+    if (walk.exiting) {
+      if (node != root) {
+        *strrchr(identifier, '_') = '\0';
+      }
+      continue;
+    }
+    PGSet const *outer = domain, *core = domain;
+    if (node != root) {
+      size_t index = node->sibling_index;
+      ADChild const *child = &node->parent->children[index];
+      char *child_id = child_identifier(identifier, index);
+      ok = child_id && (ranks || write_edge(out, game, child, index, identifier,
+                                            child_id, view, labels, max_items));
+      free(identifier);
+      identifier = child_id;
+      if (!ok) {
+        break;
+      }
+      outer = view == AD_DOT_VIEW_CLASSIC ? &child->trap : &child->attractor;
+      core = &child->trap;
+    }
+    ok = ranks ? write_jurdzinski_node(out, game, outer, core, node, identifier,
+                                       labels, max_items, node == root,
+                                       node == root && partial, ranks)
+               : write_node(out, game, outer, core, node, identifier, view,
+                            labels, max_items, node == root,
+                            node == root && partial, priority_map);
+  }
+  free(identifier);
+  return ok;
 }
 
 [[nodiscard]] static bool write_empty(FILE *out, PGPlayer const player,
@@ -671,12 +699,9 @@ bool ad_tree_write_dot(FILE *out, PGGame const *game, ADResult const *result,
     } else {
       succeeded =
           (!both || fprintf(out, "  result -> %s;\n", identifier) >= 0) &&
-          (jurdzinski ? write_jurdzinski_node(out, game, region, region, root,
-                                              identifier, labels, max_set_items,
-                                              true, partial, &ranks)
-                      : write_node(out, game, region, region, root, identifier,
-                                   view, labels, max_set_items, true, partial,
-                                   priority_map));
+          write_tree(out, game, region, root, identifier, view, labels,
+                     max_set_items, partial, priority_map,
+                     jurdzinski ? &ranks : nullptr);
     }
     succeeded = succeeded &&
                 write_shaved(out, game,
@@ -696,16 +721,11 @@ bool ad_tree_write_dot(FILE *out, PGGame const *game, ADResult const *result,
       (void)snprintf(certificate_id, sizeof(certificate_id), "%s_round_%zu",
                      identifier, round + 1);
       PGSet const *dominion = &shave->certified.region[candidate];
-      succeeded =
-          fprintf(out, "  %s_shaved_%zu -> %s;\n", identifier, round + 1,
-                  certificate_id) >= 0 &&
-          (jurdzinski
-               ? write_jurdzinski_node(out, game, dominion, dominion,
-                                       certificate, certificate_id, labels,
-                                       max_set_items, true, true, &ranks)
-               : write_node(out, game, dominion, dominion, certificate,
-                            certificate_id, view, labels, max_set_items, true,
-                            true, priority_map));
+      succeeded = fprintf(out, "  %s_shaved_%zu -> %s;\n", identifier,
+                          round + 1, certificate_id) >= 0 &&
+                  write_tree(out, game, dominion, certificate, certificate_id,
+                             view, labels, max_set_items, true, priority_map,
+                             jurdzinski ? &ranks : nullptr);
     }
   }
   succeeded =
