@@ -418,6 +418,22 @@ class DecompTests(unittest.TestCase):
             self.assertEqual(run.call_args.kwargs["timeout"], 600)
             sync.assert_not_called()
 
+    def test_preprocessing_only_commands(self):
+        backends = {backend.name: backend for backend in decomp.BACKENDS}
+        game = Path("example.pg")
+        for name, tool, algorithm in (("lifting", "pg2adot", "lifting"),
+                                      ("lifting-sym", "pg2adot", "lifting-sym"),
+                                      ("pm-strahler", "pg2pmdot", "strahler")):
+            with self.subTest(backend=name):
+                flags = [f"--algorithm={algorithm}", "--initial-shave=all", "--compress", "--no-iter-shave"]
+                if tool == "pg2pmdot":
+                    flags.append("--no-prefix-floors")
+                flags += ["--player=both", "--stats", "--labels=sets", "--max-set-items=8"]
+                if tool == "pg2adot":
+                    flags.append("--max-host-leaves=100")
+                self.assertEqual(decomp.backend_command(backends[name + "+pre"], game, BUILD_DIR, 100),
+                                 [str(BUILD_DIR / tool), *flags])
+
     def test_backends_skip_only_listed_pairs_and_cap_labels(self):
         for name in ("cabp_swp.ehoa.pg", "FairSchedulern=2_compact.gm"):
             game = ROOT / "examples" / name

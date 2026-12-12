@@ -28,18 +28,25 @@ output.mkdir(parents=True, exist_ok=True)
 name = f'strahler-notebooks-{version}'
 archive = output / f'{name}.zip'
 shared = ('keiren/results.csv', 'KEIREN.md', 'HOST-ORDER.md', 'docs/incremental-t.md', 'docs/host-monotonicity.md',
+          'docs/research/incremental-t.json', 'src/ad_lift.c', 'src/stree.c',
           'experimental/host-order/sizes.csv', 'experimental/host-order/summary.json',
           'src/ad_lift_solve.c', 'src/pm_lift.c', 'src/pm_solve.c', 'src/parameter_queue.h',
-          'scripts/kt_heatmap.py',
+          'scripts/kt_heatmap.py', 'scripts/gen_decomp.py', 'scripts/gen_keiren.py', 'scripts/kt_provenance.py',
           'scripts/incremental_t.py', 'scripts/find_disagreements.py',
           'examples/README.md', 'examples/ad-nonmonotone.pg', 'examples/strpm-nonmonotone.pg',
           'examples/strpm-nonstrict-tail.pg')
+shared += tuple(str(path.relative_to(root)) for path in sorted((root / 'keiren').glob('*.md')))
+# These checkout/build guides refer to the full source tree.
+online = ('docs/developing.md', 'python/README.md', 'SIMD.md')
+commit = re.search(r'\+g([0-9a-f]+)', version)
+ref = commit[1] if commit else 'v' + version.split('+')[0]
 
 
 def rewrite_links(source, path):
-    for asset in shared:
+    for asset in (*shared, *online):
         checkout_link = os.path.relpath(root / asset, path.parent)
-        bundle_link = os.path.relpath(notebooks / asset, path.parent)
+        bundle_link = (f'https://github.com/vfluegel/strahler-tree-experiments/blob/{ref}/{asset}'
+                       if asset in online else os.path.relpath(notebooks / asset, path.parent))
         source = re.sub(r'\]\(' + re.escape(checkout_link) + r'(?=[)#])', '](' + bundle_link, source)
     return source
 
