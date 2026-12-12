@@ -5,7 +5,7 @@ binaries the collector adds `--no-iter-shave` to plain AD and plain PM runs,
 including plain PM with prefix floors. Offline validation reads the recorded
 commands directly.
 
-Notebook 12 reads five full-set journals per dataset offline. Each allowed 60 s and 2 GiB per solver run. All used two concurrent jobs except the one-job Keiren run described below. If a main journal is missing, the notebook labels the five-second smoke sample separately. [Keiren main](keiren.jsonl) · [SYNTCOMP main](syntcomp.jsonl)
+Notebook 12 reads five full-set journals and one priority-depth supplement per dataset offline. Each allowed 60 s and 2 GiB per solver run. The full-set journals used two concurrent jobs except the one-job Keiren run described below. Both supplements used one job. If a main journal is missing, the notebook labels the five-second smoke sample separately. [Keiren main](keiren.jsonl) · [SYNTCOMP main](syntcomp.jsonl)
 
 Plain AD (`lifting`) runs once on the universal host without searching. For a game with N vertices it sets
 `t = floor(log2 N)` and chooses `K = min(H, t+1)` for each player's priority-derived
@@ -22,6 +22,15 @@ The skip-chain-tab journals used solvers from `106aae8` with `--search=skip-chai
 The extra and skip-chain-tab SYNTCOMP runs recorded the rebuilt Knor digest with `--knor-sha256`. Knor converted `parity/jgame_90_500.ehoa` in 3.6 s for skip-chain-tab after hitting its 2 GiB limit in the main and extra runs, reducing conversion failures from 14 to 13.
 
 At `845598c`, `scripts/kt_heatmap.py` recorded `lifting-sym-skip-chain-tab+iter` and `lifting-skip-chain-scc+iter` with `--seconds 60 --scratch-mib 2048`. The two-job Keiren collection was stopped twice by the out-of-memory killer under this machine's shared memory limit, so Keiren was recorded with one job. The journal covers all 1,037 games. SYNTCOMP covered all 484 games with `--jobs 2`. Both journals have zero winner contradictions. The earlier AD skip-chain-tab journals predate #55 and #58 and ran on another machine, so comparisons across these recordings use endpoints only. [Keiren AD-sym and SCC](keiren-sym-skip-chain-scc.jsonl) · [SYNTCOMP AD-sym and SCC](syntcomp-sym-skip-chain-scc.jsonl)
+
+After #64 removed the 1,024-priority limit, `kt_heatmap.py --only-skipped-in` collected both backends’ skipped pairs for 115 Keiren games and 58 SYNTCOMP games on build `cc5058e` with `--seconds 60 --jobs 1`. Each supplement pins its original journal by SHA-256. Notebooks 08 and 12 replace only the matching `priority depth limit` outcomes when loading the data. Validation found zero winner disagreements. Timings across builds are not directly comparable. [Keiren depth supplement](keiren-sym-skip-chain-scc-deep.jsonl) · [SYNTCOMP depth supplement](syntcomp-sym-skip-chain-scc-deep.jsonl)
+
+| Set | Backend | Supplement solved | Supplement timeout | Merged solved / games |
+| --- | --- | ---: | ---: | ---: |
+| Keiren | `lifting-skip-chain-scc+iter` | 82 | 33 | 950 / 1,037 |
+| Keiren | `lifting-sym-skip-chain-tab+iter` | 108 | 7 | 970 / 1,037 |
+| SYNTCOMP | `lifting-skip-chain-scc+iter` | 32 | 26 | 401 / 484 |
+| SYNTCOMP | `lifting-sym-skip-chain-tab+iter` | 29 | 29 | 394 / 484 |
 
 The search endpoint is the pair (k,t) that completed the run. Each heat-map cell counts games with that search endpoint.
 
@@ -73,10 +82,11 @@ for set in keiren syntcomp; do
     --backends lifting-skip-chain-tab+iter pm-strahler-skip-chain-tab+iter
   python3 scripts/kt_heatmap.py --set "$set" --validate --output "$data/$set-sym-skip-chain-scc.jsonl" \
     --backends lifting-sym-skip-chain-tab+iter lifting-skip-chain-scc+iter
+  python3 scripts/kt_heatmap.py --set "$set" --validate --output "$data/$set-sym-skip-chain-scc-deep.jsonl"
 done
 ```
 
-Full coverage requires one outcome per release member for each selected backend. The validator takes Keiren IDs from the release results CSV and SYNTCOMP IDs from the [.ehoa member list](syntcomp-v2026-members.txt) extracted from the digest-verified v2026 ZIP. A game stopped during preparation still has an outcome. The validator exits unsuccessfully for missing outcomes, a torn row or a winner contradiction.
+Full-set validation requires one outcome per release member for each selected backend. Supplement validation checks the exact game/backend pairs listed in the supplement header. The validator takes Keiren IDs from the release results CSV and SYNTCOMP IDs from the [.ehoa member list](syntcomp-v2026-members.txt) extracted from the digest-verified v2026 ZIP. A game stopped during preparation still has an outcome. The validator exits unsuccessfully for missing outcomes, a torn row or a winner contradiction.
 
 ## Launch from the repository root
 

@@ -1,5 +1,6 @@
 """Offline summaries of universal AD caps and search endpoints in kt_heatmap.py recordings."""
 from collections import Counter
+from hashlib import sha256
 from html import escape
 from io import BytesIO
 from itertools import islice
@@ -382,6 +383,30 @@ def read_recording(path, dataset, *, strict=False, catalog=None, backends=(), sn
     adjudicate(runs)
     header['attempted_games'] = len(checkpoints) if header['schema'] == 2 else len(set().union(*runs.values()))
     return header, reported_backends(runs, backends, recorded)
+
+
+def read_campaign(path, dataset, *, catalog, backends=(), strict=False):
+    """Load notebook rows, filling priority-depth skips from the matching -deep journal."""
+    supplement = path.with_stem(path.stem + '-deep')
+    if not supplement.exists() or not path.exists():
+        return read_recording(path, dataset, strict=strict, catalog=catalog, backends=backends)
+
+    snapshot = path.read_bytes()
+    header, runs = read_recording(path, dataset, strict=strict, catalog=catalog, snapshot=snapshot)
+    deep, replacements = read_recording(supplement, dataset, strict=True, catalog=catalog)
+    if not header or not deep or deep.get('only_skipped_in_sha256') != sha256(snapshot).hexdigest():
+        raise ValueError(f'{supplement.name} does not match {path.name}')
+    for backend, rows in replacements.items():
+        for game, row in rows.items():
+            old = runs.get(backend, {}).get(game)
+            if old is None or old['outcome'] != 'priority depth limit':
+                raise ValueError(f'No priority depth limit for {game}, {backend} in {path.name}')
+            if row['preparation'] == 'ready' and old['pg_sha256'] and old['pg_sha256'] != row['pg_sha256']:
+                raise ValueError(f'Changed PG digest for {game}, {backend} in {supplement.name}')
+            runs[backend][game] = row
+    adjudicate(runs)
+    header['supplements'] = {supplement.name: deep}
+    return header, {b: runs.get(b, {}) for b in backends} if backends else runs
 
 
 def summary(rows):
