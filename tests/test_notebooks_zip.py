@@ -1,15 +1,56 @@
 """Check the release layout without building native code or fetching packages."""
 
-from pathlib import Path
+from html.parser import HTMLParser
 import json
+from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
+from urllib.parse import unquote, urlsplit
 from zipfile import ZipFile
+
+import mistune
+
+
+class LinkTargets(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.urls = []
+
+    def handle_starttag(self, tag, attrs):
+        for key, value in attrs:
+            if (tag, key) in (('a', 'href'), ('img', 'src')) and value:
+                self.urls.append(value)
 
 
 class NotebooksZip(unittest.TestCase):
+    def check_offline_bundle(self, archive, directory):
+        with ZipFile(archive) as bundle:
+            bundle.extractall(directory)
+        root = directory / archive.stem
+        for path in root.rglob('*'):
+            if path.suffix == '.md':
+                sources = [path.read_text()]
+            elif path.suffix == '.ipynb':
+                sources = [''.join(cell['source']) for cell in json.loads(path.read_bytes())['cells']
+                           if cell['cell_type'] == 'markdown']
+            else:
+                continue
+            for source in sources:
+                links = LinkTargets()
+                links.feed(mistune.html(source))
+                for url in links.urls:
+                    link = urlsplit(url)
+                    if link.scheme or link.netloc or not link.path:
+                        continue
+                    target = (path.parent / unquote(link.path)).resolve()
+                    self.assertTrue(target.is_relative_to(root) and target.exists(), f'{path}: {url}')
+        for dataset in ('keiren', 'syntcomp'):
+            subprocess.run([sys.executable, '-E', '-S', 'scripts/kt_heatmap.py', '--set', dataset, '--validate'],
+                           cwd=root, check=True)
+
     def test_contents_and_rejected_inputs(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -97,7 +138,9 @@ class NotebooksZip(unittest.TestCase):
                     'examples/strpm-nonstrict-tail.pg': '0 0 0 0;\n',
                     'experimental/host-order/sizes.csv': 'h,k,t,leaves\n1,1,0,1\n',
                     'experimental/host-order/summary.json': '{}'}
-            for name in citations:
+            for name in (*citations, 'keiren/pgsolver-5.md', 'keiren/modelchecking-3.md',
+                         'docs/research/incremental-t.json', 'src/ad_lift.c', 'src/stree.c',
+                         'scripts/gen_decomp.py', 'scripts/gen_keiren.py', 'scripts/kt_provenance.py'):
                 data[name] = (repo / name).read_text()
             for name, content in data.items():
                 target = root / name
@@ -134,6 +177,9 @@ class NotebooksZip(unittest.TestCase):
                             source = ''.join(''.join(c['source']) for c in packed['cells'])
                         else:
                             source = bundle.read(prefix + name).decode()
+                            for report in ('pgsolver-5', 'modelchecking-3'):
+                                self.assertIn(f'](../../keiren/{report}.md)', source)
+                            self.assertIn('/blob/v0.4/docs/developing.md#priority-depth-and-heat-map-backfills)', source)
                         relative = '' if name == heatmap else '../../'
                         for asset in citations:
                             self.assertIn(f']({relative}{asset}#L', source)
@@ -145,6 +191,12 @@ class NotebooksZip(unittest.TestCase):
                 self.assertEqual(bundle.read(prefix + 'requirements.txt').decode(),
                                  '--find-links ./wheels\n--only-binary strahler\n'
                                  'strahler==0.4\njupyterlab\n')
+            # Use the real documents, collector and journals for the offline checks.
+            archive = RELEASE_ZIP
+            if archive is None:
+                subprocess.run(['sh', repo / 'ci' / script.name, *command[2:]], check=True)
+                archive = root / 'out/strahler-notebooks-0.4.zip'
+            self.check_offline_bundle(archive, root / 'extracted')
             for version in ('../escape', '0.5'):
                 with self.subTest(version=version):
                     rejected = [*command[:2], version, *command[3:]]
@@ -157,5 +209,8 @@ class NotebooksZip(unittest.TestCase):
             self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
 
 
+RELEASE_ZIP = None
 if __name__ == '__main__':
+    if len(sys.argv) > 1 and sys.argv[1].endswith('.zip'):
+        RELEASE_ZIP = Path(sys.argv.pop(1)).resolve()
     unittest.main()

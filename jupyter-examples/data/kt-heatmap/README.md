@@ -59,17 +59,19 @@ the PGSolver game and 514 in the model-checking game. The t=8 host has only 511.
 [PM lift](../../../src/pm_lift.c) · [Canonical bitstrings](../../../docs/host-monotonicity.md#constructing-the-embedding) ·
 [PGSolver tree counts](../../../keiren/pgsolver-5.md) · [Model-checking tree counts](../../../keiren/modelchecking-3.md)
 
-These commands check the committed rows and print the outcome counts from the repository root.
+Run these commands from the repository root or the extracted notebook ZIP to check the recorded rows and print the outcome counts.
 
 ```sh
 python3 scripts/kt_heatmap.py --set keiren --validate
 python3 scripts/kt_heatmap.py --set syntcomp --validate
+data=data/kt-heatmap
+if [ -d jupyter-examples ]; then data=jupyter-examples/$data; fi
 for set in keiren syntcomp; do
-  python3 scripts/kt_heatmap.py --set "$set" --validate --output "jupyter-examples/data/kt-heatmap/$set-extra.jsonl" \
+  python3 scripts/kt_heatmap.py --set "$set" --validate --output "$data/$set-extra.jsonl" \
     --backends lifting-adaptive pm-strahler-lexicographic lifting-sym-lexicographic lifting-sym-lexicographic+iter
-  python3 scripts/kt_heatmap.py --set "$set" --validate --output "jupyter-examples/data/kt-heatmap/$set-skip-chain-tab.jsonl" \
+  python3 scripts/kt_heatmap.py --set "$set" --validate --output "$data/$set-skip-chain-tab.jsonl" \
     --backends lifting-skip-chain-tab+iter pm-strahler-skip-chain-tab+iter
-  python3 scripts/kt_heatmap.py --set "$set" --validate --output "jupyter-examples/data/kt-heatmap/$set-sym-skip-chain-scc.jsonl" \
+  python3 scripts/kt_heatmap.py --set "$set" --validate --output "$data/$set-sym-skip-chain-scc.jsonl" \
     --backends lifting-sym-skip-chain-tab+iter lifting-skip-chain-scc+iter
 done
 ```

@@ -117,6 +117,15 @@ def canonical_game(game):
         for v, p, o, edges in rows)
 
 
+def shaving_options(algorithm, preprocess):
+    if not preprocess:
+        return ["--iter-shave"]
+    options = ["--initial-shave=all"]
+    if algorithm == "strahler":
+        options += ["--no-iter-shave", "--no-prefix-floors"]
+    return options
+
+
 def compare(args, game, algorithm, scratch):
     count = len(re.findall(r"^\s*\d+\s+\d+\s+[01]\s+", game,
                            re.MULTILINE))
@@ -138,9 +147,8 @@ def compare(args, game, algorithm, scratch):
             command += ["--no-single", "--no-loops", "--no-wcwc"]
         log = run(command + [str(path)], args.timeout)
         expected = solution(sol.read_text(), count)
-        options = ["--initial-shave=all"] if shave else []
-        mode = [] if shave else ["--iter-shave"]
-        dot = run(ours + mode + options + ["--labels=sets",
+        options = shaving_options(algorithm, shave)
+        dot = run(ours + options + ["--labels=sets",
                   f"--max-set-items={count}", str(path)], args.timeout)
         transcripts += [f"shave={shave}\n{log}\n{dot}"]
         actual_winners = dot_winners(dot, count)
@@ -181,6 +189,9 @@ def compare(args, game, algorithm, scratch):
 
 
 def self_check():
+    assert shaving_options("strahler", True) == ["--initial-shave=all", "--no-iter-shave", "--no-prefix-floors"]
+    assert shaving_options("succinct", True) == ["--initial-shave=all"]
+    assert shaving_options("strahler", False) == ["--iter-shave"]
     assert branches("e|0|e|") == Counter({"e": 2, "0": 1})
     assert branches("e|e|") != branches("e|")
     assert oracle_stream("[    0.00] Solved\n[    0.00] 0|00|\n") == "0|00|"

@@ -27,6 +27,10 @@ def collector_digest(path):
 HEATMAP_ROWS = 'e17dcc96589a3f6e27f96b4cf56348055bf0f7f669897d9b00622a37539eaf42'
 MAP_ROWS = 'b60dce058eab3bf717dc3a3b0471c1a94e94be90e99a0a2c1fca0d5cc9ef26dc'
 LEGACY = {
+    # ZIP layout and gallery opt-outs leave the heat-map commands and rows unchanged.
+    'b8eb34c5faeda74baa046190f2cce1f360257b1406b00e4cf7a3fd84da8a96e8': HEATMAP_ROWS,
+    '098569e54db081f6307ba5dc1bfe82657209c15f1b1ddbf79e9978abc635b79d':
+        'b2f8362453f0c90d1aef2e06d0bb71d67e33dc17d22ddaf95cf29fd9b99c0ee2',
     # Snapshot-based backfill changed source selection only.
     '5cb13574cb15524834cb54cab20c12d3fc616b4898e00be74016e0f56e9d9c1e': HEATMAP_ROWS,
     '54711dc7bf013e938f14dca8fce9c3bc751f4a2eee5c4d89fe8586f5d783e463': MAP_ROWS,

@@ -34,9 +34,10 @@ jobs:
 
       - name: Build and check notebooks zip
         run: |
-          python3 tests/test_notebooks_zip.py
           version=$(python3 ci/version.py)
           ci/build-notebooks-zip.sh "$version" wheelhouse dist
+          python3 -m pip install --target "$RUNNER_TEMP/zip-test-deps" 'mistune>=3,<4'
+          PYTHONPATH="$RUNNER_TEMP/zip-test-deps" python3 tests/test_notebooks_zip.py "dist/strahler-notebooks-$version.zip"
           unzip -q "dist/strahler-notebooks-$version.zip" -d "$RUNNER_TEMP/notebooks"
           cd "$RUNNER_TEMP/notebooks/strahler-notebooks-$version"
           test -f README.md

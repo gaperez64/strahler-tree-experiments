@@ -5,6 +5,7 @@ traitlets>=5
 pytest
 nbclient
 nbformat
+mistune>=3,<4
 ipykernel
 playwright
 # Only needed to rerun the bounded large-family benchmark collector.
