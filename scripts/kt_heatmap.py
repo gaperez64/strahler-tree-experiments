@@ -824,11 +824,15 @@ def main():
     output = args.output or DATA / f'{args.set}.jsonl'
     if args.validate:
         catalog = kt_maps.release_games(args.set)
-        header, runs = kt_maps.read_recording(output, args.set, strict=True, catalog=catalog, backends=explicit)
+        header, runs = kt_maps.read_recording(output, args.set, strict=True, catalog=catalog,
+                                              backends=explicit, include_standard=False)
         if header is None:
             sys.exit(f'{output.name}: no data yet')
         if 'priority_skip_targets' in header:
             complete = supplement_complete(header['priority_skip_targets'], runs, explicit)
+        elif not runs:
+            print('No backend outcomes recorded.')
+            complete = False
         else:
             complete = print_summary(args.set, catalog, header['attempted_games'], runs)
         contradictions = sum(kt_maps.summary(rows)[3] for rows in runs.values())

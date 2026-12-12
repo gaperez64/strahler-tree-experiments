@@ -104,15 +104,21 @@ def test_validate_covers_only_selected_backends(tmp_path, monkeypatch, capsys):
     with path.open('wb') as stream:
         kt.append(stream, header)
         kt.append(stream, dict(common, type='game', preparation='conversion timeout'))
-        kt.append(stream, dict(common, backend=name, outcome='conversion timeout', final_pair=None))
     monkeypatch.setattr(maps, 'release_games', lambda _: {GAME})
-    for selected, code in [([name], 0), (['lifting', name], 1)]:
-        monkeypatch.setattr(sys, 'argv', ['kt_heatmap.py', '--set', 'keiren', '--output', str(path),
-                                          '--validate', '--backends', *selected])
+    argv = ['kt_heatmap.py', '--set', 'keiren', '--output', str(path), '--validate']
+    monkeypatch.setattr(sys, 'argv', argv)
+    with pytest.raises(SystemExit) as result:
+        kt.main()
+    assert result.value.code == 1 and 'No backend outcomes' in capsys.readouterr().out
+    with path.open('ab') as stream:
+        kt.append(stream, dict(common, backend=name, outcome='conversion timeout', final_pair=None))
+    for flags, expected, code in [([], 1, 0), (['--backends', name], 1, 0),
+                                  (['--backends', 'lifting', name], 2, 1)]:
+        monkeypatch.setattr(sys, 'argv', argv + flags)
         with pytest.raises(SystemExit) as result:
             kt.main()
         assert result.value.code == code
-        assert f'1 of {len(selected)} backend outcomes' in capsys.readouterr().out
+        assert f'1 of {expected} backend outcomes' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('retried', [False, True])
@@ -804,8 +810,7 @@ def test_validate_zielonka_against_reference(tmp_path, monkeypatch, name):
     common = dict(game=GAME, attempt=1, pg_sha256='a' * 64)
     row = dict(common, backend=name, outcome='complete', final_pair=None, won=[2, 1], start_winner='even')
     monkeypatch.setattr(maps, 'release_games', lambda _: {GAME})
-    monkeypatch.setattr(sys, 'argv', ['kt_heatmap.py', '--set', 'keiren', '--output', str(path),
-                                      '--validate', '--backends', name])
+    monkeypatch.setattr(sys, 'argv', ['kt_heatmap.py', '--set', 'keiren', '--output', str(path), '--validate'])
     for winner, won, code in [('even', [2, 1], 0), ('odd', [2, 1], 1), ('even', [1, 2], 1)]:
         with path.open('wb') as stream:
             kt.append(stream, HEADER | dict(commands=kt.commands([name])))

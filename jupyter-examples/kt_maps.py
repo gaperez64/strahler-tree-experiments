@@ -343,29 +343,29 @@ def adjudicate(runs):
                                  else 'backend agreement' if len(complete) > 1 else 'unchecked')
 
 
-def reported_backends(runs, selected=(), recorded=()):
-    # A retry clears a game's outcomes, so a backend can be recorded yet hold none right now.
+def reported_backends(runs, selected=(), included=BACKENDS):
     if selected:
         return {b: runs[b] for b in selected}
-    return {b: rows for b, rows in runs.items() if b in BACKENDS or b in recorded or rows}
+    return {b: rows for b, rows in runs.items() if rows or b in included}
 
 
-def read_recording(path, dataset, *, strict=False, catalog=None, backends=(), snapshot=None):
+def read_recording(path, dataset, *, strict=False, catalog=None, backends=(), snapshot=None, include_standard=True):
     """Replay committed rows. Include games with only a checkpoint in attempted_games."""
     runs = {backend: {} for backend in (*BACKENDS, *backends)}
+    included = set(BACKENDS if include_standard else ())
     if snapshot is None and not path.exists():
-        return None, reported_backends(runs, backends)
+        return None, reported_backends(runs, backends, included)
     with (path.open('rb') if snapshot is None else BytesIO(snapshot)) as stream:
         first = next((line for line in stream if line.strip()), None)
         if first is None:
-            return None, reported_backends(runs, backends)
+            return None, reported_backends(runs, backends, included)
         header = json.loads(first)
         runs.update({b: {} for b in OPTIONAL if b in header.get('commands', {})})
         if header['schema'] not in (1, 2) or header['set'] != dataset:
             raise ValueError(f'Unexpected recording header in {path.name}')
         if catalog is not None and header.get('expected_games', len(catalog)) != len(catalog):
             raise ValueError(f'{path.name}: expected_games differs from the {dataset} release catalog')
-        checkpoints, recorded = {}, set()
+        checkpoints = {}
         for line in stream:
             if not line.endswith(b'\n'):
                 if strict:
@@ -378,7 +378,8 @@ def read_recording(path, dataset, *, strict=False, catalog=None, backends=(), sn
             if header['schema'] == 2:
                 apply_record(checkpoints, runs, row, command)
                 if 'backend' in row:
-                    recorded.add(row['backend'])
+                    # Remember the backend even if a retry clears all its outcomes.
+                    included.add(row['backend'])
             else:  # Historical DOT-timed samples.
                 rows = runs[row['backend']]
                 if row['game'] in rows or (row['outcome'] == 'complete') != (row['final_pair'] is not None):
@@ -390,7 +391,7 @@ def read_recording(path, dataset, *, strict=False, catalog=None, backends=(), sn
                 rows[row['game']] = row
     adjudicate(runs)
     header['attempted_games'] = len(checkpoints) if header['schema'] == 2 else len(set().union(*runs.values()))
-    return header, reported_backends(runs, backends, recorded)
+    return header, reported_backends(runs, backends, included)
 
 
 def read_campaign(path, dataset, *, catalog, backends=(), strict=False):
@@ -431,7 +432,8 @@ def outcomes(rows, expected):
     conversion = sum(n for o, n in raw.items() if o.startswith('conversion ') or o == 'unsupported acceptance')
     memory = raw['out of memory'] + raw['input memory limit']
     return {'Recorded': len(rows), 'Solver runs': sum(r.get('seconds') is not None for r in rows.values()),
-            'Solved': solved, 'Partial': partial, 'Timeout': timeout, 'Failed': failed,
+            'Solved': solved - sum(r.get('winner_check') == 'contradiction' for r in rows.values()),
+            'Partial': partial, 'Timeout': timeout, 'Failed': failed,
             'Conversion': conversion, 'Memory': memory, 'Crash': raw['crash'],
             'Other failures': failed - conversion - memory - raw['crash'], 'Missing': expected - len(rows)}
 
