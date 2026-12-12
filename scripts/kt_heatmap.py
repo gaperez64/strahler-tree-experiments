@@ -717,12 +717,11 @@ def collect(args, stream, work, check):
     active = (set(BACKENDS) | set(args.backends) if skipped is None else
               {b for game in selected for b in skipped[game]})
     flags = commands(SUPPORTED_BACKENDS, explicit_plain=explicit_plain)
-    if 'zielonka-sym' not in active:
-        # Preserve the command table chosen when the journal was created.
-        stream.seek(0)
-        first = stream.readline()
-        if not first.endswith(b'\n') or 'zielonka-sym' not in json.loads(first).get('commands', {}):
-            del flags['zielonka-sym']
+    stream.seek(0)
+    first = stream.readline()
+    header = json.loads(first) if first.endswith(b'\n') else {}
+    if 'zielonka-sym' not in active and 'zielonka-sym' not in header.get('commands', {}):
+        del flags['zielonka-sym']
     commands_by_name = {name: [binaries[binary], *opts] for name, (binary, *opts) in flags.items()}
     preflight({b: cmd for b, cmd in commands_by_name.items() if b == 'zielonka' or b in active},
               pins, args, check)
@@ -753,6 +752,10 @@ def collect(args, stream, work, check):
     if skipped is not None:
         config['priority_skip_targets'] = {g: list(skipped[g]) for g in sorted(selected)}
         config['only_skipped_in_sha256'] = source_digest
+    elif not first:
+        config['backends'] = list(args.backends)
+    elif 'backends' in header:
+        config['backends'] = header['backends']
     checkpoints, runs = resume(stream, config)
     failed_archives = []
 
@@ -799,7 +802,8 @@ def main():
     parser.add_argument('--set', required=True, choices=COUNTS)
     parser.add_argument('--validate', action='store_true', help='check and summarize the journal offline')
     parser.add_argument('--backends', nargs='+', choices=SUPPORTED_BACKENDS,
-                        help='default: the four standard backends, or all recorded backends for backfill and validation')
+                        help='default: the four standard backends for collection, all recorded backends for '
+                             'backfill, or the journal selection for validation')
     parser.add_argument('--seconds', type=int, default=60)
     parser.add_argument('--jobs', type=int, choices=(1, 2), default=1)
     parser.add_argument('--output', type=Path, help=f'JSONL file (default {DATA.relative_to(ROOT)}/SET.jsonl)')
@@ -828,6 +832,13 @@ def main():
                                               backends=explicit, include_standard=False)
         if header is None:
             sys.exit(f'{output.name}: no data yet')
+        if not explicit:
+            if 'backends' in header:
+                runs = {b: runs.get(b, {}) for b in header['backends']}
+            else:
+                # Legacy command tables pinned optional solvers even when they were never selected.
+                standard = {b: {} for b in BACKENDS if b in header.get('commands', BACKENDS)}
+                runs = standard | runs
         if 'priority_skip_targets' in header:
             complete = supplement_complete(header['priority_skip_targets'], runs, explicit)
         elif not runs:

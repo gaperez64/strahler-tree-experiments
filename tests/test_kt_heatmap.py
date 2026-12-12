@@ -44,6 +44,35 @@ def test_published_backend_commands():
         assert kt.commands(recorded, explicit_plain=explicit) == recorded, path.name
 
 
+@pytest.mark.parametrize('path', sorted(kt.DATA.glob('*.jsonl')), ids=lambda path: path.stem)
+def test_published_default_validation(path, monkeypatch, capsys):
+    # Default --validate at 0027fc3: games attempted and backend outcomes, or just pairs for supplements.
+    expected = {
+        'keiren-extra': ((1037, 1037), (4148, 8296)),
+        'keiren-skip-chain-tab-p2': ((1037, 1037), (2074, 6222)),
+        'keiren-skip-chain-tab': ((1037, 1037), (2074, 6222)),
+        'keiren-sym-skip-chain-scc-deep': ((230, 230),),
+        'keiren-sym-skip-chain-scc': ((1037, 1037), (2074, 6222)),
+        'keiren': ((1037, 1037), (4148, 4148)),
+        'smoke-keiren': ((5, 1037), (20, 4148)),
+        'smoke-syntcomp': ((6, 484), (24, 1936)),
+        'syntcomp-extra': ((484, 484), (1936, 3872)),
+        'syntcomp-skip-chain-tab-p2': ((484, 484), (968, 2904)),
+        'syntcomp-skip-chain-tab': ((484, 484), (968, 2904)),
+        'syntcomp-sym-skip-chain-scc-deep': ((116, 116),),
+        'syntcomp-sym-skip-chain-scc': ((484, 484), (968, 2904)),
+        'syntcomp': ((484, 484), (1936, 1936)),
+    }[path.stem]
+    with path.open() as stream:
+        dataset = json.loads(stream.readline())['set']
+    monkeypatch.setattr(sys, 'argv', ['kt_heatmap.py', '--set', dataset, '--validate', '--output', str(path)])
+    with pytest.raises(SystemExit) as result:
+        kt.main()
+    status = capsys.readouterr().out.splitlines()[0]
+    assert re.findall(r'[\d,]+ of [\d,]+', status) == [f'{n:,} of {total:,}' for n, total in expected]
+    assert result.value.code == int(any(n != total for n, total in expected))
+
+
 def args(*backends):
     return SimpleNamespace(seconds=5, jobs=1, scratch_bytes=16 << 20, set='keiren',
                            backends=backends, retry_failed=False, only_skipped_in=None)
@@ -754,7 +783,7 @@ def stamp(binary):
 
 
 @native
-def test_zielonka_collection(tmp_path, monkeypatch):
+def test_zielonka_collection(tmp_path, monkeypatch, capsys):
     for binary in ('pg2adot', 'pg2pmdot'):
         (tmp_path / binary).symlink_to(BUILD / binary)
         stamp(tmp_path / binary)
@@ -791,6 +820,7 @@ def test_zielonka_collection(tmp_path, monkeypatch):
         path = tmp_path / 'zielonka.jsonl'
         collect(path, *names)
         header, runs = maps.read_recording(path, 'keiren', backends=names, strict=True)
+        assert header['backends'] == list(names)
         assert (header['seconds'], header['memory_bytes']) == (60, 2 << 30)
         for name in names:
             assert header['commands'][name] == ['pg2adot', '--algorithm=' + name, '--format=stats']
@@ -802,6 +832,15 @@ def test_zielonka_collection(tmp_path, monkeypatch):
         original = path.read_bytes()
         collect(path, 'zielonka')
         assert path.read_bytes() == original
+        capsys.readouterr()
+        monkeypatch.setattr(sys, 'argv', ['kt_heatmap.py', '--set', 'keiren', '--validate', '--output', str(path)])
+        with pytest.raises(SystemExit) as result:
+            kt.main()
+        assert result.value.code == 0 and '2 of 2 backend outcomes' in capsys.readouterr().out
+        path.write_bytes(b''.join(original.splitlines(keepends=True)[:-1]))
+        with pytest.raises(SystemExit) as result:
+            kt.main()
+        assert result.value.code == 1 and '1 of 2 backend outcomes' in capsys.readouterr().out
 
 
 @pytest.mark.parametrize('name', ['zielonka', 'zielonka-sym'])
