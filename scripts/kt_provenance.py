@@ -27,6 +27,8 @@ def collector_digest(path):
 HEATMAP_ROWS = 'e17dcc96589a3f6e27f96b4cf56348055bf0f7f669897d9b00622a37539eaf42'
 MAP_ROWS = 'b60dce058eab3bf717dc3a3b0471c1a94e94be90e99a0a2c1fca0d5cc9ef26dc'
 LEGACY = {
+    # Merging depth supplements for notebook display leaves recorded rows unchanged.
+    'ff626f30a61ed4722e6bf61d29099c410bd128aaab07718c987b7a62d16122b6': MAP_ROWS,
     # ZIP layout and gallery opt-outs leave the heat-map commands and rows unchanged.
     'b8eb34c5faeda74baa046190f2cce1f360257b1406b00e4cf7a3fd84da8a96e8': HEATMAP_ROWS,
     '098569e54db081f6307ba5dc1bfe82657209c15f1b1ddbf79e9978abc635b79d':

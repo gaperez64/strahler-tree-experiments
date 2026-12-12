@@ -31,8 +31,12 @@ def live_commands(backends=kt.BACKENDS):
 def test_published_backend_commands():
     for path in kt.DATA.glob('*.jsonl'):
         with path.open() as stream:
-            recorded = json.loads(stream.readline())['commands']
-        assert kt.commands(recorded) == recorded, path.name
+            header = json.loads(stream.readline())
+        recorded = header['commands']
+        # The cc5058e supplements pin explicit plain passes for both binaries.
+        explicit = {name for name, stamp in header['binaries'].items()
+                    if stamp['source_commit'].startswith('cc5058e')}
+        assert kt.commands(recorded, explicit_plain=explicit) == recorded, path.name
 
 
 def args(*backends):

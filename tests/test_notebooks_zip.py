@@ -48,7 +48,9 @@ class NotebooksZip(unittest.TestCase):
                     target = (path.parent / unquote(link.path)).resolve()
                     self.assertTrue(target.is_relative_to(root) and target.exists(), f'{path}: {url}')
         for dataset in ('keiren', 'syntcomp'):
-            subprocess.run([sys.executable, '-E', '-S', 'scripts/kt_heatmap.py', '--set', dataset, '--validate'],
+            validate = [sys.executable, '-E', '-S', 'scripts/kt_heatmap.py', '--set', dataset, '--validate']
+            subprocess.run(validate, cwd=root, check=True)
+            subprocess.run([*validate, '--output', f'data/kt-heatmap/{dataset}-sym-skip-chain-scc-deep.jsonl'],
                            cwd=root, check=True)
 
     def test_contents_and_rejected_inputs(self):

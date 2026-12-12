@@ -324,26 +324,34 @@ def test_kt_heatmap_empty_pass_skip_journals():
 
 
 def test_kt_heatmap_saved_sym_scc_matches_journals():
-    from kt_maps import LABELS, SETS, read_recording, release_games
+    from kt_maps import LABELS, SETS, read_campaign, read_recording, release_games
 
     doc = json.loads((EXAMPLES / '12-kt-heatmap.ipynb').read_bytes())
     panels = iter(saved_html(next(c for c in doc['cells'] if c['id'] == 'sym-scc-results')))
     data = EXAMPLES / 'data/kt-heatmap'
     backends = ('lifting-sym-skip-chain-tab+iter', 'lifting-skip-chain-scc+iter')
+    solved = {'keiren': (970, 950), 'syntcomp': (394, 401)}
     ad = 'lifting-skip-chain-tab+iter'
     for dataset in SETS:
         catalog = release_games(dataset)
-        header, runs = read_recording(data / f'{dataset}-sym-skip-chain-scc.jsonl', dataset, strict=True,
-                                      catalog=catalog, backends=backends)
+        path = data / f'{dataset}-sym-skip-chain-scc.jsonl'
+        header, runs = read_campaign(path, dataset, strict=True, catalog=catalog, backends=backends)
+        _, original = read_recording(path, dataset, strict=True, catalog=catalog, backends=backends)
+        _, deep = read_recording(path.with_stem(path.stem + '-deep'), dataset, strict=True,
+                                 catalog=catalog, backends=backends)
         assert header['attempted_games'] == len(catalog)
         _, baseline = read_recording(data / f'{dataset}-skip-chain-tab.jsonl', dataset, strict=True,
                                      catalog=catalog, backends=(ad,))
         maps, comparison = next(panels).findall('table'), next(panels).findall('tbody/tr')
-        for backend, grid, tr in zip(backends, maps, comparison, strict=True):
+        for backend, grid, tr, expected in zip(backends, maps, comparison, solved[dataset], strict=True):
             rows = runs[backend]
             assert rows.keys() == catalog
+            assert deep[backend].keys() == {g for g, row in original[backend].items()
+                                            if row['outcome'] == 'priority depth limit'}
+            assert rows == original[backend] | deep[backend]
+            assert all(row['outcome'] != 'priority depth limit' for row in rows.values())
             assert all(r.get('winner_check') != 'contradiction' for r in rows.values())
-            check_endpoint_map(backend, rows, grid)
+            assert check_endpoint_map(backend, rows, grid).total() == expected
             shared = [g for g in catalog if rows[g]['outcome'] == baseline[ad][g]['outcome'] == 'complete'
                       and baseline[ad][g]['winner_check'] != 'contradiction']
             same = sum(rows[g]['final_pair'] == baseline[ad][g]['final_pair'] for g in shared)
@@ -386,14 +394,14 @@ def test_saved_compact_nester_pm_search_matches_recordings():
 
 
 def test_saved_nester_skip_chain_results():
-    from kt_maps import LABELS, read_recording, release_games
+    from kt_maps import LABELS, read_campaign, release_games
 
     doc = json.loads((EXAMPLES / '08-lexicographic-adaptive-nester.ipynb').read_bytes())
     table, = saved_html(next(c for c in doc['cells'] if c['id'] == 'skip-chain-nester-results'))
     backends = ('lifting-sym-skip-chain-tab+iter', 'lifting-skip-chain-scc+iter')
     catalog = release_games('keiren')
-    _, runs = read_recording(EXAMPLES / 'data/kt-heatmap/keiren-sym-skip-chain-scc.jsonl',
-                             'keiren', strict=True, catalog=catalog, backends=backends)
+    _, runs = read_campaign(EXAMPLES / 'data/kt-heatmap/keiren-sym-skip-chain-scc.jsonl',
+                            'keiren', strict=True, catalog=catalog, backends=backends)
     assert [th.text for th in table.findall('thead/tr/th')] == ['Keiren game', *(LABELS[b] for b in backends)]
     games = sorted(g for g in catalog if g.startswith('mlsolver/games/Nestern='))
     assert len(games) == 14
