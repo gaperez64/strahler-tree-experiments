@@ -28,6 +28,11 @@ def live_commands(backends=kt.BACKENDS):
     return kt.commands(backends, explicit_plain=('pg2adot', 'pg2pmdot'))
 
 
+def published_commands():
+    with (kt.DATA / 'keiren-sym-skip-chain-scc-deep.jsonl').open() as stream:
+        return json.loads(stream.readline())['commands']
+
+
 def test_published_backend_commands():
     for path in kt.DATA.glob('*.jsonl'):
         with path.open() as stream:
@@ -142,9 +147,9 @@ def test_validate_without_backends_counts_every_recorded_backend(tmp_path, monke
 
 
 @native
-@pytest.mark.parametrize('name', (*kt.BACKENDS, 'zielonka'))
+@pytest.mark.parametrize('name', (*kt.BACKENDS, *kt.ZIELONKA))
 def test_verified_stats_only(name):
-    binary, *flags, fmt = live_commands()[name]
+    binary, *flags, fmt = live_commands([name])[name]
     assert fmt == '--format=stats'
     cli = [BUILD / binary, *flags]
     game = ROOT / 'tests/games/strahler_two.pg'
@@ -556,7 +561,7 @@ def test_failed_conversion_resume_and_retry(tmp_path):
 
 def test_skip_proofs_and_known_reference():
     index = kt.keiren_index(ROOT / 'keiren/results.csv')
-    for b in (*kt.SUPPORTED_BACKENDS, 'zielonka'):
+    for b in kt.SUPPORTED_BACKENDS:
         assert kt.skip_reason({'vertices': 1500, 'compact_maximum': 1499}, b) is None
     largest = max(index.values(), key=lambda i: i.get('edges', 0))
     assert all(kt.skip_reason(largest, b) == 'input memory limit' for b in (*kt.BACKENDS, 'zielonka'))
@@ -567,7 +572,8 @@ def test_skip_proofs_and_known_reference():
     assert kt.skip_reason({'compact_maximum': int_max}, 'lifting') is None
     assert kt.skip_reason({'compact_maximum': 2 * int_max - 3}, 'lifting-sym+iter') == 'Strahler host dimension limit'
     assert kt.skip_reason({'compact_maximum': 2 * int_max}, 'zielonka') is None
-    assert kt.skip_reason({'compact_maximum': 2**64 - 1}, 'zielonka') == 'Zielonka witness bound limit'
+    for b in kt.ZIELONKA:
+        assert kt.skip_reason({'compact_maximum': 2**64 - 1}, b) == 'Zielonka witness bound limit'
     for game, won in maps.OINK.items():
         ref = kt.reference(dict(game=game, **index[game]), {}, None, args(), lambda: None)
         assert ref['published_start'] == 'odd' and (ref['start_winner'], ref['won']) == ('even', won)
@@ -742,6 +748,80 @@ def stamp(binary):
 
 
 @native
+def test_zielonka_collection(tmp_path, monkeypatch):
+    for binary in ('pg2adot', 'pg2pmdot'):
+        (tmp_path / binary).symlink_to(BUILD / binary)
+        stamp(tmp_path / binary)
+    monkeypatch.setattr(kt, 'COUNTS', {'keiren': 1})
+    monkeypatch.setattr(kt, 'keiren_index', lambda _: {GAME: {}})
+    monkeypatch.setattr(maps, 'release_games', lambda _: {GAME})
+    monkeypatch.setattr(kt, 'CACHE', tmp_path)
+
+    def collect(path, *backends):
+        argv = ['kt_heatmap.py', '--set', 'keiren', '--build-dir', str(tmp_path), '--output', str(path)]
+        monkeypatch.setattr(sys, 'argv', argv + (['--backends', *backends] if backends else []))
+        kt.main()
+
+    names = ('zielonka', 'zielonka-sym')
+    with zipfile.ZipFile(tmp_path / 'inputs', 'w') as archive:
+        pg = (ROOT / 'tests/games/shave_strahler_three.pg').read_bytes()
+        member = GAME + '.bz2'
+        archive.writestr(member, bz2.compress(pg))
+        monkeypatch.setattr(kt, 'keiren_members', lambda *_: [(archive, archive.getinfo(member), GAME, 'part')])
+        default = tmp_path / 'default.jsonl'
+        collect(default)
+        header, runs = maps.read_recording(default, 'keiren', strict=True)
+        assert tuple(runs) == ('lifting', 'pm-strahler', 'lifting-adaptive+iter', 'pm-strahler-adaptive+iter')
+        assert all(GAME in rows for rows in runs.values())
+        assert list(header['commands'].items()) == list(published_commands().items())
+        hashes = header['collector_sha256']
+        assert hashes['kt_heatmap.py'] == 'b8eb34c5faeda74baa046190f2cce1f360257b1406b00e4cf7a3fd84da8a96e8'
+        assert hashes['kt_maps.py'] == 'ff626f30a61ed4722e6bf61d29099c410bd128aaab07718c987b7a62d16122b6'
+        original = default.read_bytes()
+        collect(default, 'zielonka')
+        assert default.read_bytes().startswith(original)
+        assert json.loads(default.read_bytes()[len(original):])['backend'] == 'zielonka'
+
+        path = tmp_path / 'zielonka.jsonl'
+        collect(path, *names)
+        header, runs = maps.read_recording(path, 'keiren', backends=names, strict=True)
+        assert (header['seconds'], header['memory_bytes']) == (60, 2 << 30)
+        for name in names:
+            assert header['commands'][name] == ['pg2adot', '--algorithm=' + name, '--format=stats']
+            row = runs[name][GAME]
+            assert row['reference']['source'] == 'zielonka' and row['winner_check'] == 'reference'
+            assert (row['outcome'], row['start_winner'], row['won']) == ('complete', 'even', [16, 1])
+            assert row['seconds'] > 0 and row['peak_rss_mib'] > 0 and row['returncode'] == 0
+            assert row['final_pair'] is row['parameters'] is row['pairs_used'] is None
+        original = path.read_bytes()
+        collect(path, 'zielonka')
+        assert path.read_bytes() == original
+
+
+@pytest.mark.parametrize('name', ['zielonka', 'zielonka-sym'])
+def test_validate_zielonka_against_reference(tmp_path, monkeypatch, name):
+    path = tmp_path / 'journal'
+    common = dict(game=GAME, attempt=1, pg_sha256='a' * 64)
+    row = dict(common, backend=name, outcome='complete', final_pair=None, won=[2, 1], start_winner='even')
+    monkeypatch.setattr(maps, 'release_games', lambda _: {GAME})
+    monkeypatch.setattr(sys, 'argv', ['kt_heatmap.py', '--set', 'keiren', '--output', str(path),
+                                      '--validate', '--backends', name])
+    for winner, won, code in [('even', [2, 1], 0), ('odd', [2, 1], 1), ('even', [1, 2], 1)]:
+        with path.open('wb') as stream:
+            kt.append(stream, HEADER | dict(commands=kt.commands([name])))
+            ref = dict(source='zielonka', start_winner=winner, won=won)
+            checkpoint = dict(common, type='game', preparation='ready', vertices=3, reference=ref)
+            kt.append(stream, checkpoint)
+            kt.append(stream, row)
+        with pytest.raises(SystemExit) as result:
+            kt.main()
+        assert result.value.code == code
+    for bad in (dict(won=[3, 1]), dict(final_pair=[1, 0]), dict(parameters={}), dict(pairs_used=[])):
+        with pytest.raises(ValueError):
+            maps.apply_record({GAME: checkpoint}, {name: {}}, row | bad)
+
+
+@native
 def test_archive_listing_failures_continue_and_recover(tmp_path, monkeypatch, capsys):
     parts = ('unavailable', 'empty', 'later')
     catalog = {name: {} for name in [GAME, *(f'{p}/games/recovered.gm' for p in parts[:2])]}
@@ -780,7 +860,7 @@ def test_archive_listing_failures_continue_and_recover(tmp_path, monkeypatch, ca
         kt.collect(cfg, stream, work, lambda: None)
     assert '3 of 3 backend outcomes recorded' in capsys.readouterr().out
     header = json.loads(path.read_bytes().splitlines()[0])
-    assert header['commands'] == live_commands(kt.SUPPORTED_BACKENDS)
+    assert header['commands'] == published_commands()
     hashes = header['collector_sha256']
     for module in (kt.family_pair_plan, kt.gen_host_order):
         assert hashes[Path(module.__file__).name] == kt.sha256(Path(module.__file__))
@@ -1001,7 +1081,7 @@ def test_resume_78d336b_recording(tmp_path, monkeypatch):
     # of 78d336b. This fixture also works in a source archive without Git.
     header = dict(schema=2, set='keiren', seconds=cfg.seconds, jobs=1, memory_bytes=2 << 30,
                   scratch_bytes=cfg.scratch_bytes, reserve_bytes=64 << 20, expected_games=1,
-                  commands=live_commands(kt.SUPPORTED_BACKENDS), binaries=stamps, pm_backend='simd',
+                  commands=published_commands(), binaries=stamps, pm_backend='simd',
                   machine=kt.keiren.machine_info(), metadata_seconds=cfg.seconds,
                   release='10.6084/m9.figshare.6004130.v1', archives=kt.keiren.ARCHIVES,
                   reference_column='keiren/results.csv:reference_solution',

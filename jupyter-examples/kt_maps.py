@@ -29,9 +29,11 @@ SKIP_CHAIN['lifting-skip-chain-scc+iter'] = 'skip-chain-scc'
 # Lexicographic order runs one pass per pair: k-major, t from 0 up to t_max.
 LEXICOGRAPHIC = ('pm-strahler-lexicographic', 'lifting-sym-lexicographic', 'lifting-sym-lexicographic+iter')
 EXTRA = ('lifting-adaptive', *LEXICOGRAPHIC)
-OPTIONAL = (*SKIP_CHAIN, *EXTRA, 'pm-strahler-floors')
+ZIELONKA = ('zielonka', 'zielonka-sym')
+OPTIONAL = (*SKIP_CHAIN, *EXTRA, 'pm-strahler-floors', *ZIELONKA)
 ORDERS = SKIP_CHAIN | dict.fromkeys(LEXICOGRAPHIC, 'lexicographic')
 LABELS = {'lifting': 'AD', 'pm-strahler': 'PM', 'lifting-adaptive+iter': 'AD adaptive + iter',
+          'zielonka': 'Zielonka', 'zielonka-sym': 'Symmetric Zielonka',
           'pm-strahler-adaptive+iter': 'PM adaptive + iter',
           **{name: f'{"PM" if name.startswith("pm-") else "AD"} {order} + iter'
              for name, order in SKIP_CHAIN.items()},
@@ -163,6 +165,8 @@ def check_completion(row, vertices, compact_maximum=None, command=()):
             and winner in ('even', 'odd') and won[int(winner == 'odd')] > 0
             and (vertices is None or sum(won) == vertices)):
         raise ValueError(f'Invalid winner counts for {row["game"]}, {name}')
+    if name in ZIELONKA:
+        return
     if not isinstance(parameters, dict) or set(parameters) != {'even', 'odd'}:
         raise ValueError(f'Missing player parameters for {row["game"]}, {name}')
     for side in parameters.values():
@@ -215,6 +219,8 @@ def check_completion(row, vertices, compact_maximum=None, command=()):
 
 
 def check_measurement(row, vertices, maximum, command=()):
+    if row['backend'] in ZIELONKA and (row.get('parameters') is not None or row.get('pairs_used') is not None):
+        raise ValueError(f'Unexpected host parameters for {row["game"]}, {row["backend"]}')
     if row['outcome'] == 'complete':
         check_completion(row, vertices, maximum, command)
     elif SKIP_CHAIN.get(row['backend']) == 'skip-chain-scc':
@@ -306,9 +312,11 @@ def apply_record(checkpoints, runs, row, command=()):
     if extra := row.keys() - measurement_fields:
         raise ValueError(f'Unexpected backend fields for {game}: {sorted(extra)}')
     rows = runs[row['backend']]
-    if ((row['outcome'] == 'complete') != (row['final_pair'] is not None)
+    complete = row['outcome'] == 'complete'
+    needs_pair = complete and row['backend'] not in ZIELONKA
+    if (needs_pair != (row['final_pair'] is not None)
             or (previous['preparation'] == 'ready' and previous.get('reference') is None)
-            or (row['final_pair'] and (not row['pg_sha256'] or previous['preparation'] != 'ready'))):
+            or (complete and (not row['pg_sha256'] or previous['preparation'] != 'ready'))):
         raise ValueError(f'Invalid measurement for {game}, {row["backend"]}')
     check_measurement(row, previous.get('vertices'), previous.get('compact_maximum'), command)
     rows[game] = row | {key: value for key, value in previous.items() if key in CHECKPOINT_METADATA}
